@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.3.1';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -1550,6 +1550,10 @@ function tournamentSessions(t) {
   return store.state.sessions.filter(x => x.played_on >= t.start_date && (!t.end_date || x.played_on <= t.end_date)
     && (!t.game_ids || !t.game_ids.length || t.game_ids.includes(x.game_id)));
 }
+function tournamentsFor(gameId, day) {
+  return store.state.tournaments.filter(t => day >= t.start_date && (!t.end_date || day <= t.end_date)
+    && (!t.game_ids || !t.game_ids.length || t.game_ids.includes(gameId)));
+}
 function tournamentState(t) {
   const today = todayISO();
   if (t.finished || (t.end_date && t.end_date < today)) return 'beendet';
@@ -1593,7 +1597,7 @@ function sessionRowHTML(s) {
     <div class="session-row" data-session="${s.id}" role="button" tabindex="0">
       <div class="session-head">
         <span class="exp-day">${fmtDay(s.played_on)}</span>
-        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.draw ? ' <span class="badge">unentschieden</span>' : ''}</span>
+        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.draw ? ' <span class="badge">unentschieden</span>' : ''}${tournamentsFor(s.game_id, s.played_on).map(t => ` <span class="badge tour-badge">${esc(t.emoji || '🏆')} ${esc(t.name)}</span>`).join('')}</span>
       </div>
       <div class="session-scores">
         ${res.map(r => `<span class="score ${o.winners.includes(r.player) && !o.draw ? 'win' : ''}">${playerChip(r.player)} ${r.score}${o.winners.includes(r.player) && !o.draw && res.length > 1 ? ' 👑' : ''}${r.note ? ` <span class="settings-sub">${esc(r.note)}</span>` : ''}</span>`).join('')}
@@ -1690,6 +1694,7 @@ function sessionModal(session, gameId) {
     <select id="m-game">${games.map(g => `<option value="${g.id}" ${(session ? session.game_id : (gameId || games[0].id)) === g.id ? 'selected' : ''}>${esc(g.emoji)} ${esc(g.name)}</option>`).join('')}</select>
     <label>Gespielt am</label>
     <input type="date" id="m-day" value="${session ? session.played_on : todayISO()}">
+    <div id="m-tour" class="tour-hint"></div>
     <label>Punkte <span class="settings-sub">(leer lassen = hat nicht mitgespielt)</span></label>
     <div id="m-rows">
       ${PERSON_KEYS.map(p => rowHTML(p, false, val(p))).join('')}
@@ -1704,6 +1709,15 @@ function sessionModal(session, gameId) {
       <button class="btn small subtle" id="m-cancel">Abbrechen</button>
       <button class="btn small primary" id="m-save">Speichern ♡</button>
     </div>`);
+  const showTour = () => {
+    const list = tournamentsFor(document.getElementById('m-game').value, document.getElementById('m-day').value || todayISO());
+    document.getElementById('m-tour').innerHTML = list.length
+      ? 'Zählt für: ' + list.map(t => `<b>${esc(t.emoji || '🏆')} ${esc(t.name)}</b>`).join(', ')
+      : '<span class="settings-sub">Zählt für kein Turnier</span>';
+  };
+  document.getElementById('m-game').onchange = showTour;
+  document.getElementById('m-day').onchange = showTour;
+  showTour();
   document.getElementById('m-add-guest').onclick = () => {
     document.getElementById('m-rows').insertAdjacentHTML('beforeend', rowHTML('', true, null));
     const names = document.querySelectorAll('#m-rows .r-name'); names[names.length - 1].focus();

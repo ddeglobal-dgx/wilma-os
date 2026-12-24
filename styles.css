@@ -523,3 +523,6 @@ h2.section-title {
 .modal-hr { border: none; border-top: 1px dashed var(--line); margin: 12px 0 4px; }
 
 
+
+.tour-hint { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fbf1e1; font-size: 0.85rem; }
+.tour-badge { background: #fbf1e1; color: #9a7b4f; }
