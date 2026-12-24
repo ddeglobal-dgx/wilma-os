@@ -516,7 +516,7 @@ h2.section-title {
 .score { display: inline-flex; align-items: center; gap: 5px; }
 .score.win { font-weight: 700; }
 .who-gast { background: #b9a48f; }
-.result-row { display: grid; grid-template-columns: 1.2fr 0.8fr 1.4fr; gap: 6px; align-items: center; margin-bottom: 6px; }
+.result-row { display: grid; grid-template-columns: 1.2fr 1fr 1.2fr; gap: 6px; align-items: center; margin-bottom: 6px; }
 .result-row input { width: 100%; padding: 8px; border: 1.5px solid var(--line); border-radius: 8px; font: inherit; font-size: 0.86rem; min-width: 0; }
 .r-person { display: flex; align-items: center; gap: 6px; font-size: 0.88rem; }
 .game-checks { display: flex; flex-direction: column; gap: 4px; }
@@ -526,3 +526,39 @@ h2.section-title {
 
 .tour-hint { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fbf1e1; font-size: 0.85rem; }
 .tour-badge { background: #fbf1e1; color: #9a7b4f; }
+
+/* v3.4 Punktezettel je Spiel + Rekorde */
+.sheet-player { padding: 6px 0 8px; border-bottom: 1px dashed var(--line); }
+.sheet-player:last-of-type { border-bottom: none; }
+.sheet-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 6px; }
+.sf span { display: block; font-size: 0.66rem; color: var(--ink-soft); margin-bottom: 2px; white-space: nowrap; }
+.modal .sf input { width: 100%; padding: 7px 6px; font-size: 0.86rem; text-align: center; min-width: 0; }
+.r-score.calc { background: #fbf1e1; font-weight: 700; }
+.kn-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.86rem; }
+.kn-table th { font-weight: 600; font-size: 0.76rem; padding: 4px 2px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kn-table th .who { vertical-align: middle; }
+.kn-table td { padding: 3px 2px; text-align: center; }
+.kn-table th:first-child, .kn-table td.kn-l { width: 32%; text-align: left; font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kn-table:not(.kn-sheet) th:last-child, .kn-table:not(.kn-sheet) td:last-child { width: 68px; }
+.kn-table:not(.kn-sheet) th:first-child, .kn-table:not(.kn-sheet) td.kn-l { width: 62px; }
+.modal .kn-table input, .kn-val, .kn-tog { width: 100%; height: 36px; padding: 4px; border: 1.5px solid var(--line); border-radius: 8px; font: inherit; font-size: 0.9rem; text-align: center; background: #fff; color: var(--ink); min-width: 0; }
+.kn-val { background: #fbf1e1; font-weight: 700; cursor: pointer; }
+.kn-tog { cursor: pointer; }
+.kn-tog.set { background: #fbf1e1; font-weight: 700; border-color: var(--gold); }
+.kn-tog.zero { color: #b06060; border-color: #d8a0a0; }
+.modal .kn-table input.bad { border-color: #b06060; background: #fbeaea; }
+.kn-calc td { font-weight: 700; font-size: 0.82rem; background: #faf5ee; height: 28px; }
+.kn-calc td.kn-l { font-weight: 500; color: var(--ink-soft); }
+.kn-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 8px; }
+.kn-status { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: #fbf1e1; font-size: 0.85rem; }
+.kn-lines { margin: 3px 0 0 44px; }
+.kn-line { display: flex; align-items: center; gap: 6px; }
+.kn-line .who { transform: scale(0.8); }
+.live-badge { background: var(--rose); color: #fff; }
+.rec-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; table-layout: fixed; }
+.rec-table th:first-child { width: 40%; }
+.rec-table td:first-child { overflow: hidden; text-overflow: ellipsis; }
+.rec-table th { font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); font-weight: 500; text-align: right; padding: 4px; }
+.rec-table td { padding: 5px 4px; text-align: right; border-top: 1px dashed var(--line); }
+.rec-table td:first-child { text-align: left; white-space: nowrap; }
+.rec-sessions { max-height: 46vh; overflow-y: auto; }

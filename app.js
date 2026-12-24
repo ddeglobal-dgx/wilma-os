@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.3.1';
+const APP_VERSION = '3.4.0';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -1535,13 +1535,170 @@ function resultsOf(sid) {
   const order = p => (p === 'dennis' ? 0 : p === 'laura' ? 1 : 2);
   return store.state.results.filter(r => r.session_id === sid).sort((a, b) => order(a.player) - order(b.player) || a.player.localeCompare(b.player));
 }
+/* ---------- Punktezettel je Spiel ----------
+   games.template: 'kniffel' | 'clever3' | 'azul' | null (einfach: nur Endpunktzahl).
+   game_results.details (jsonb): Kniffel { spiele: [ {t: Summe} | {f: {Feld: Punkte}} | null, … bis 6 ] },
+   Clever hoch drei { gelb, tuerkis, blau, braun, rosa, fuechse }, Azul { basis, reihen, spalten, farben }.
+   Kniffel-Partie: wer 4 der 6 Spiele gewinnt, gewinnt – sonst nach 6 Spielen die höhere Gesamtsumme. */
+const KN_UP = [['1', 'Einser'], ['2', 'Zweier'], ['3', 'Dreier'], ['4', 'Vierer'], ['5', 'Fünfer'], ['6', 'Sechser']];
+const KN_LOW = [['dp', 'Dreierpasch'], ['vp', 'Viererpasch'], ['fh', 'Full House', 25], ['ks', 'Kleine Straße', 30], ['gs', 'Große Straße', 40], ['kn', 'Kniffel', 50], ['ch', 'Chance']];
+const KN_KEYS = [...KN_UP, ...KN_LOW].map(x => x[0]);
+const KN_LABEL = Object.fromEntries([...KN_UP, ...KN_LOW].map(x => [x[0], x[1]]));
+const FIELD_SHEETS = {
+  azul: {
+    hint: 'Optional: Stand vor der Schlusswertung und volle Reihen, Spalten, Farben eintragen – dann rechnet die App.',
+    fields: [['basis', 'Vor Schluss'], ['reihen', 'Reihen ×2', 5], ['spalten', 'Spalten ×7', 5], ['farben', 'Farben ×10', 5]],
+    need: ['basis'],
+    compute: d => d.basis + 2 * (d.reihen || 0) + 7 * (d.spalten || 0) + 10 * (d.farben || 0),
+  },
+  clever3: {
+    hint: 'Optional: Punkte je Farbbereich und Anzahl Füchse eintragen – dann rechnet die App (Fuchs = schwächster Bereich).',
+    fields: [['gelb', 'Gelb'], ['tuerkis', 'Türkis'], ['blau', 'Blau'], ['braun', 'Braun'], ['rosa', 'Rosa'], ['fuechse', 'Füchse 🦊', 12]],
+    need: ['gelb', 'tuerkis', 'blau', 'braun', 'rosa'],
+    compute: d => { const a = [d.gelb, d.tuerkis, d.blau, d.braun, d.rosa]; return a.reduce((x, y) => x + y, 0) + (d.fuechse || 0) * Math.min(...a); },
+  },
+};
+const TEMPLATE_NAMES = { '': 'Einfach (nur Endpunktzahl)', kniffel: 'Kniffel-Block (6 Spiele)', clever3: 'Clever hoch drei', azul: 'Azul' };
+function tplOf(g) { return (g && g.template) || ''; }
+function numOrNull(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const s = String(v ?? '').trim();
+  return /^\d+$/.test(s) ? Number(s) : null;
+}
+// Ein Kniffel-Spiel (eine Spalte des Blocks) ausrechnen
+function knCol(col) {
+  const empty = { total: null, complete: false, started: false, hasFields: false, upper: 0, bonus: 0, lower: 0 };
+  if (!col) return empty;
+  if (col.f) {
+    const v = k => numOrNull(col.f[k]);
+    const filled = KN_KEYS.filter(k => v(k) != null).length;
+    if (!filled) return empty;
+    const upper = KN_UP.reduce((a, x) => a + (v(x[0]) || 0), 0);
+    const bonus = upper >= 63 ? 35 : 0;
+    const lower = KN_LOW.reduce((a, x) => a + (v(x[0]) || 0), 0);
+    return { total: upper + bonus + lower, complete: filled === KN_KEYS.length, started: true, hasFields: true, upper, bonus, lower };
+  }
+  const t = numOrNull(col.t);
+  return t == null ? empty : { ...empty, total: t, complete: true, started: true };
+}
+function knValid(k, n) {
+  if (!Number.isInteger(n) || n < 0) return false;
+  if (/^[1-6]$/.test(k)) return n % Number(k) === 0 && n <= 5 * Number(k);
+  const fixed = KN_LOW.find(x => x[0] === k)[2];
+  if (fixed) return n === 0 || n === fixed;
+  return n === 0 || (n >= 5 && n <= 30);
+}
+// list: [{ player, details: { spiele } }] → Stand der Kniffel-Partie
+function kniffelOutcome(list) {
+  const P = list.map(r => ({ player: r.player, cols: [0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i])) }));
+  const wins = {}, sums = {};
+  for (const p of P) { wins[p.player] = 0; sums[p.player] = p.cols.reduce((a, c) => a + (c.total || 0), 0); }
+  let played = 0;
+  for (let i = 0; i < 6; i++) {
+    if (!P.length || !P.every(p => p.cols[i].complete)) continue;
+    played++;
+    const best = Math.max(...P.map(p => p.cols[i].total));
+    const top = P.filter(p => p.cols[i].total === best);
+    if (top.length === 1) wins[top[0].player]++;
+  }
+  const base = { wins, sums, played, kniffel: true };
+  if (P.length < 2) return { ...base, winners: [], draw: false, open: played < 6 };
+  const four = P.filter(p => wins[p.player] >= 4);
+  if (four.length) return { ...base, winners: four.map(p => p.player), draw: false, open: false, by: 'siege' };
+  if (played === 6) {
+    const best = Math.max(...P.map(p => sums[p.player]));
+    const winners = P.filter(p => sums[p.player] === best).map(p => p.player);
+    return { ...base, winners, draw: winners.length > 1, open: false, by: 'summe' };
+  }
+  return { ...base, winners: [], draw: false, open: true };
+}
 function outcomeOf(session) {
   const res = resultsOf(session.id);
   if (!res.length) return { winners: [], draw: false };
   const g = gameOf(session.game_id);
+  if (tplOf(g) === 'kniffel' && res.some(r => r.details && r.details.spiele)) return kniffelOutcome(res);
   const best = (g && g.higher_wins === false) ? Math.min(...res.map(r => r.score)) : Math.max(...res.map(r => r.score));
-  const winners = res.filter(r => r.score === best).map(r => r.player);
+  let winners = res.filter(r => r.score === best).map(r => r.player);
+  // Clever hoch drei: bei Gleichstand gewinnt der höchste Einzelbereich (Spielregel)
+  if (winners.length > 1 && tplOf(g) === 'clever3') {
+    const top = p => { const d = res.find(r => r.player === p).details; return d ? Math.max(d.gelb, d.tuerkis, d.blau, d.braun, d.rosa) : null; };
+    if (winners.every(p => top(p) != null)) { const m = Math.max(...winners.map(top)); winners = winners.filter(p => top(p) === m); }
+  }
   return { winners, draw: res.length > 1 && winners.length > 1 };
+}
+// Jede einzelne gewertete Punktzahl eines Spiels (bei Kniffel: jedes fertige Einzelspiel)
+function scoreEntries(g, exceptSid) {
+  const out = [];
+  for (const s of store.state.sessions) {
+    if (s.game_id !== g.id || s.id === exceptSid) continue;
+    for (const r of resultsOf(s.id)) {
+      const sp = tplOf(g) === 'kniffel' && r.details && r.details.spiele;
+      if (sp) sp.forEach((c, i) => { const k = knCol(c); if (k.complete) out.push({ player: r.player, value: k.total, day: s.played_on, sid: s.id, round: i, col: c, calc: k }); });
+      else out.push({ player: r.player, value: r.score, day: s.played_on, sid: s.id, round: 0, details: r.details });
+    }
+  }
+  return out;
+}
+function bestEntry(g, entries) {
+  let b = null;
+  for (const e of entries) if (!b || (g.higher_wins === false ? e.value < b.value : e.value > b.value)) b = e;
+  return b;
+}
+function recordsOf(g) {
+  const entries = scoreEntries(g);
+  if (!entries.length) return null;
+  const by = (list, f) => list.reduce((a, e) => (a == null || f(e, a) ? e : a), null);
+  const hi = by(entries, (e, a) => e.value > a.value), lo = by(entries, (e, a) => e.value < a.value);
+  const players = [...new Set(entries.map(e => e.player))].sort((a, b) => (PERSON_KEYS.indexOf(a) + 1 || 9) - (PERSON_KEYS.indexOf(b) + 1 || 9) || a.localeCompare(b));
+  const per = players.map(p => {
+    const mine = entries.filter(e => e.player === p), vals = mine.map(e => e.value);
+    return { player: p, n: mine.length, max: Math.max(...vals), min: Math.min(...vals), avg: Math.round(vals.reduce((a, v) => a + v, 0) / vals.length) };
+  });
+  const duels = {};
+  for (const e of entries) (duels[e.sid + '|' + e.round] = duels[e.sid + '|' + e.round] || []).push(e);
+  let big = null, close = null;
+  for (const d of Object.values(duels)) {
+    if (d.length < 2) continue;
+    d.sort((a, b) => (g.higher_wins === false ? a.value - b.value : b.value - a.value));
+    const margin = Math.abs(d[0].value - d[1].value);
+    if (!margin) continue;
+    const x = { margin, winner: d[0], loser: d[1] };
+    if (!big || margin > big.margin) big = x;
+    if (!close || margin < close.margin) close = x;
+  }
+  const extras = [];
+  const who = e => `${esc(playerName(e.player))} am ${fmtDay(e.day)}`;
+  const tpl = tplOf(g);
+  if (tpl === 'kniffel') {
+    const detailed = entries.filter(e => e.col && e.col.f);
+    for (const p of players) {
+      const mine = detailed.filter(e => e.player === p);
+      if (!mine.length) continue;
+      const kn = mine.filter(e => numOrNull(e.col.f.kn) === 50).length, bo = mine.filter(e => e.calc.bonus).length;
+      extras.push(`${playerChip(p)} ${kn} × Kniffel gewürfelt · Bonus in ${bo} von ${mine.length} Spielen`);
+    }
+    let blk = null;
+    for (const s of store.state.sessions.filter(x => x.game_id === g.id)) for (const r of resultsOf(s.id)) {
+      const cols = [0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i]));
+      if (!cols.every(c => c.complete)) continue;
+      const sum = cols.reduce((a, c) => a + c.total, 0);
+      if (!blk || sum > blk.value) blk = { value: sum, player: r.player, day: s.played_on };
+    }
+    if (blk) extras.push(`Bester ganzer Block (6 Spiele): <b>${blk.value}</b> von ${who(blk)}`);
+  }
+  if (tpl === 'azul') {
+    const b = by(entries.filter(e => e.details).map(e => ({ ...e, bonus: 2 * (e.details.reihen || 0) + 7 * (e.details.spalten || 0) + 10 * (e.details.farben || 0) })), (e, a) => e.bonus > a.bonus);
+    if (b) extras.push(`Höchste Schlusswertung: <b>${b.bonus}</b> von ${who(b)}`);
+  }
+  if (tpl === 'clever3') {
+    const det = entries.filter(e => e.details);
+    const f = by(det, (e, a) => (e.details.fuechse || 0) > (a.details.fuechse || 0));
+    if (f) extras.push(`Meiste Füchse: <b>${f.details.fuechse || 0}</b> von ${who(f)}`);
+    let top = null;
+    for (const e of det) for (const [k, label] of FIELD_SHEETS.clever3.fields.slice(0, 5)) if (!top || e.details[k] > top.value) top = { value: e.details[k], label, player: e.player, day: e.day };
+    if (top) extras.push(`Bester Bereich: <b>${top.value}</b> in ${top.label} von ${who(top)}`);
+  }
+  return { entries, hi, lo, per, big, close, extras };
 }
 function sessionsSorted(list) {
   return list.slice().sort((a, b) => b.played_on.localeCompare(a.played_on) || (b.created_at || '').localeCompare(a.created_at || ''));
@@ -1569,6 +1726,7 @@ function standings(sessions) {
     const res = resultsOf(s.id);
     if (res.length < 2) continue;
     const o = outcomeOf(s);
+    if (o.open) continue; // laufende Kniffel-Partie zählt erst, wenn sie entschieden ist
     for (const r of res) {
       const x = row(r.player); x.played++;
       if (o.winners.includes(r.player)) { if (o.draw) x.draws++; else x.wins++; }
@@ -1593,15 +1751,19 @@ function sessionRowHTML(s) {
   const g = gameOf(s.game_id);
   const o = outcomeOf(s);
   const res = resultsOf(s.id);
+  const crown = p => o.winners.includes(p) && !o.draw && res.length > 1;
+  const scores = o.kniffel
+    ? res.map(r => `<span class="score ${crown(r.player) ? 'win' : ''}">${playerChip(r.player)} ${o.wins[r.player]} ${o.wins[r.player] === 1 ? 'Sieg' : 'Siege'} · ${o.sums[r.player]}${crown(r.player) ? ' 👑' : ''}</span>`).join('')
+    : res.map(r => `<span class="score ${crown(r.player) ? 'win' : ''}">${playerChip(r.player)} ${r.score}${crown(r.player) ? ' 👑' : ''}${r.note ? ` <span class="settings-sub">${esc(r.note)}</span>` : ''}</span>`).join('');
+  const cols = o.kniffel ? res.map(r => `<div class="settings-sub kn-line">${playerChip(r.player)} ${[0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i])).filter(c => c.started).map(c => c.total + (c.complete ? '' : '…')).join(' · ')}</div>`).join('') : '';
   return `
     <div class="session-row" data-session="${s.id}" role="button" tabindex="0">
       <div class="session-head">
         <span class="exp-day">${fmtDay(s.played_on)}</span>
-        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.draw ? ' <span class="badge">unentschieden</span>' : ''}${tournamentsFor(s.game_id, s.played_on).map(t => ` <span class="badge tour-badge">${esc(t.emoji || '🏆')} ${esc(t.name)}</span>`).join('')}</span>
+        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.open ? ` <span class="badge live-badge">läuft · ${o.played} von 6</span>` : ''}${o.draw ? ' <span class="badge">unentschieden</span>' : ''}${tournamentsFor(s.game_id, s.played_on).map(t => ` <span class="badge tour-badge">${esc(t.emoji || '🏆')} ${esc(t.name)}</span>`).join('')}</span>
       </div>
-      <div class="session-scores">
-        ${res.map(r => `<span class="score ${o.winners.includes(r.player) && !o.draw ? 'win' : ''}">${playerChip(r.player)} ${r.score}${o.winners.includes(r.player) && !o.draw && res.length > 1 ? ' 👑' : ''}${r.note ? ` <span class="settings-sub">${esc(r.note)}</span>` : ''}</span>`).join('')}
-      </div>
+      <div class="session-scores">${scores}</div>
+      ${cols ? `<div class="kn-lines">${cols}</div>` : ''}
       ${s.note ? `<div class="settings-sub">${esc(s.note)}</div>` : ''}
     </div>`;
 }
@@ -1635,7 +1797,8 @@ function renderSpiele() {
 
   const quick = `
     <div class="card spiele-start">
-      <button class="btn primary" id="add-session">+ Partie eintragen</button>
+${sessions.filter(x => outcomeOf(x).open).slice(0, 2).map(x => { const o = outcomeOf(x), g = gameOf(x.game_id); return `<button class="btn primary" data-session="${x.id}" style="margin-bottom:8px">▶ ${esc(g ? g.name : 'Partie')} fortsetzen (${o.played} von 6 Spielen)</button>`; }).join('')}
+      <button class="btn ${sessions.some(x => outcomeOf(x).open) ? '' : 'primary'}" id="add-session">+ Partie eintragen</button>
       <div class="quick-games">${games.map(g => `<button class="btn small subtle" data-quick-game="${g.id}">${esc(g.emoji)} ${esc(g.name)}</button>`).join('')}</div>
     </div>`;
 
@@ -1644,21 +1807,20 @@ function renderSpiele() {
 
   const gameCards = games.map(g => {
     const list = store.state.sessions.filter(x => x.game_id === g.id);
-    const res = store.state.results.filter(r => list.some(x => x.id === r.session_id));
-    let record = null;
-    for (const r of res) if (!record || (g.higher_wins === false ? r.score < record.score : r.score > record.score)) record = r;
-    const recSession = record ? list.find(x => x.id === record.session_id) : null;
-    const avg = p => { const mine = res.filter(r => r.player === p); return mine.length ? Math.round(mine.reduce((a, r) => a + r.score, 0) / mine.length) : null; };
+    const rec = recordsOf(g);
+    const record = rec ? bestEntry(g, rec.entries) : null;
     const st = standings(list).filter(x => PERSON_KEYS.includes(x.player));
+    const avg = p => { const x = rec && rec.per.find(y => y.player === p); return x ? x.avg : '–'; };
     return `
       <div class="card game-card" data-game="${g.id}" role="button" tabindex="0">
         <div class="tour-head"><span class="tour-emoji">${esc(g.emoji)}</span>
           <div class="grow"><div class="cat-name">${esc(g.name)}</div>
-          <div class="settings-sub">${list.length} ${list.length === 1 ? 'Partie' : 'Partien'}${g.higher_wins === false ? ' · wenig Punkte gewinnen' : ''}</div></div></div>
+          <div class="settings-sub">${list.length} ${list.length === 1 ? 'Partie' : 'Partien'}${g.higher_wins === false ? ' · wenig Punkte gewinnen' : ''}</div></div>
+          <span class="badge">Rekorde ›</span></div>
         ${list.length ? `
           <div class="game-stats">
-            ${st.map(x => `<div>${playerChip(x.player)} <b>${x.wins}</b> ${x.wins === 1 ? 'Sieg' : 'Siege'} · Ø ${avg(x.player) ?? '–'}</div>`).join('')}
-            ${record ? `<div class="settings-sub">Rekord: <b>${record.score}</b> von ${esc(playerName(record.player))} am ${fmtDay(recSession.played_on)}</div>` : ''}
+            ${st.map(x => `<div>${playerChip(x.player)} <b>${x.wins}</b> ${x.wins === 1 ? 'Sieg' : 'Siege'} · Ø ${avg(x.player)}</div>`).join('')}
+            ${record ? `<div class="settings-sub">Rekord: <b>${record.value}</b> von ${esc(playerName(record.player))} am ${fmtDay(record.day)}</div>` : ''}
           </div>` : '<p class="empty-note">Noch keine Partie.</p>'}
       </div>`;
   }).join('');
@@ -1677,29 +1839,34 @@ function renderSpiele() {
 
 function sessionModal(session, gameId) {
   const isNew = !session;
-  const games = store.state.games.filter(g => g.active).sort((a, b) => a.pos - b.pos);
+  const games = store.state.games.filter(g => g.active || (session && g.id === session.game_id)).sort((a, b) => a.pos - b.pos);
   if (!games.length) { gameModal(null); return; }
   const existing = session ? resultsOf(session.id) : [];
-  const val = p => existing.find(r => r.player === p);
-  const guests = existing.filter(r => !PERSON_KEYS.includes(r.player));
-  const rowHTML = (p, isGuest, r) => `
-    <div class="result-row" data-row>
-      ${isGuest ? `<input type="text" class="r-name" placeholder="Name" value="${esc(p || '')}" maxlength="40">` : `<span class="r-person" data-person="${p}">${playerChip(p)} ${esc(playerName(p))}</span>`}
-      <input type="text" class="r-score" inputmode="numeric" placeholder="Punkte" value="${r ? r.score : ''}">
-      <input type="text" class="r-note" placeholder="Erreichtes (optional)" value="${r ? esc(r.note || '') : ''}">
-    </div>`;
+  const S = { gameId: session ? session.game_id : (gameId || games[0].id), players: [], data: {}, view: null, dirty: new Set() };
+  const addPlayer = (p, r) => {
+    S.players.push(p);
+    const d = (r && r.details) || {};
+    S.data[p] = {
+      score: r ? String(r.score) : '', note: r ? (r.note || '') : '',
+      f: Object.fromEntries(Object.entries(d).filter(([k]) => k !== 'spiele').map(([k, v]) => [k, String(v)])),
+      spiele: (d.spiele || []).map(c => (c ? (c.f ? { f: { ...c.f } } : { t: c.t }) : null)),
+    };
+  };
+  for (const p of PERSON_KEYS) addPlayer(p, existing.find(r => r.player === p));
+  for (const r of existing.filter(r => !PERSON_KEYS.includes(r.player))) addPlayer(r.player, r);
+  const lockGame = !isNew && existing.some(r => r.details);
+  const tpl = () => tplOf(gameOf(S.gameId));
+  const who = p => `${playerChip(p)} ${esc(playerName(p))}`;
+  const el = id => document.getElementById(id);
+
   openModal(`
     <h3>${isNew ? 'Partie eintragen' : 'Partie bearbeiten'}</h3>
     <label>Spiel</label>
-    <select id="m-game">${games.map(g => `<option value="${g.id}" ${(session ? session.game_id : (gameId || games[0].id)) === g.id ? 'selected' : ''}>${esc(g.emoji)} ${esc(g.name)}</option>`).join('')}</select>
+    <select id="m-game" ${lockGame ? 'disabled' : ''}>${games.map(g => `<option value="${g.id}" ${S.gameId === g.id ? 'selected' : ''}>${esc(g.emoji)} ${esc(g.name)}</option>`).join('')}</select>
     <label>Gespielt am</label>
     <input type="date" id="m-day" value="${session ? session.played_on : todayISO()}">
     <div id="m-tour" class="tour-hint"></div>
-    <label>Punkte <span class="settings-sub">(leer lassen = hat nicht mitgespielt)</span></label>
-    <div id="m-rows">
-      ${PERSON_KEYS.map(p => rowHTML(p, false, val(p))).join('')}
-      ${guests.map(r => rowHTML(r.player, true, r)).join('')}
-    </div>
+    <div id="m-sheet"></div>
     <button class="btn small subtle" id="m-add-guest" style="margin-top:6px">+ Mitspieler</button>
     <label>Notiz zur Partie (optional)</label>
     <input type="text" id="m-note" value="${session ? esc(session.note || '') : ''}" placeholder="z. B. Spieleabend mit Freunden">
@@ -1709,55 +1876,281 @@ function sessionModal(session, gameId) {
       <button class="btn small subtle" id="m-cancel">Abbrechen</button>
       <button class="btn small primary" id="m-save">Speichern ♡</button>
     </div>`);
+
+  /* --- Einfach, Azul, Clever hoch drei: Endpunktzahl + optionale Felder --- */
+  const fieldCalc = p => {
+    const sh = FIELD_SHEETS[tpl()];
+    if (!sh) return { any: false };
+    const f = S.data[p].f, vals = {};
+    let any = false, bad = null;
+    for (const [k, label, max] of sh.fields) {
+      const raw = String(f[k] ?? '').trim();
+      if (!raw) continue;
+      any = true;
+      const n = numOrNull(raw);
+      if (n == null || (max && n > max)) bad = bad || `${label.replace(/ [×🦊].*$/, '')}: „${raw}" passt nicht${max ? ` (0 bis ${max})` : ''}.`;
+      else vals[k] = n;
+    }
+    const complete = !bad && sh.need.every(k => vals[k] != null);
+    return { any, bad, complete, vals, score: complete ? sh.compute(vals) : null };
+  };
+  const drawFields = () => {
+    const sh = FIELD_SHEETS[tpl()];
+    el('m-sheet').innerHTML = `
+      <label>Punkte <span class="settings-sub">(leer lassen = hat nicht mitgespielt)</span></label>
+      ${sh ? `<p class="settings-sub" style="margin-bottom:8px">${sh.hint}</p>` : ''}
+      ${S.players.map((p, i) => `
+        <div class="sheet-player" data-pi="${i}">
+          <div class="result-row">
+            <span class="r-person">${who(p)}</span>
+            <input type="text" class="r-score" inputmode="numeric" placeholder="Punkte" value="${esc(S.data[p].score)}">
+            <input type="text" class="r-note" placeholder="Notiz" value="${esc(S.data[p].note)}">
+          </div>
+          ${sh ? `<div class="sheet-fields">${sh.fields.map(([k, label]) => `<div class="sf"><span>${label}</span><input type="text" inputmode="numeric" data-f="${k}" value="${esc(S.data[p].f[k] ?? '')}"></div>`).join('')}</div>` : ''}
+        </div>`).join('')}`;
+    el('m-sheet').querySelectorAll('.sheet-player').forEach(box => {
+      const p = S.players[Number(box.dataset.pi)], sc = box.querySelector('.r-score');
+      const sync = () => {
+        const c = fieldCalc(p);
+        sc.readOnly = !!c.complete; sc.classList.toggle('calc', !!c.complete);
+        if (c.complete) { sc.value = c.score; S.data[p].score = String(c.score); }
+      };
+      sc.oninput = () => { S.data[p].score = sc.value; };
+      box.querySelector('.r-note').oninput = ev => { S.data[p].note = ev.target.value; };
+      box.querySelectorAll('[data-f]').forEach(inp => inp.oninput = () => { S.data[p].f[inp.dataset.f] = inp.value; sync(); });
+      sync();
+    });
+  };
+  const collectFields = () => {
+    const results = [];
+    for (const p of S.players) {
+      const c = fieldCalc(p), raw = S.data[p].score.trim().replace(/\s/g, '').replace('−', '-');
+      if (c.bad) throw `${playerName(p)} – ${c.bad}`;
+      if (c.any && !c.complete) throw `${playerName(p)}: Bitte ${tpl() === 'azul' ? 'den Stand vor der Schlusswertung' : 'alle fünf Bereiche'} eintragen – oder die Felder leer lassen.`;
+      if (!c.complete && !raw) continue;
+      if (!c.complete && !/^-?\d+$/.test(raw)) throw `„${raw}" ist keine ganze Zahl.`;
+      results.push({ player: p, score: c.complete ? c.score : Number(raw), note: S.data[p].note.trim(), details: c.complete ? c.vals : null });
+    }
+    if (!results.length) throw 'Mindestens eine Punktzahl eintragen.';
+    return results;
+  };
+
+  /* --- Kniffel: Block mit 6 Spielen, je Spiel Endsumme oder ganzer Zettel --- */
+  const knList = () => S.players.map(p => ({ player: p, details: { spiele: S.data[p].spiele } })).filter(r => r.details.spiele.some(c => knCol(c).started));
+  const knFoot = () => {
+    const list = knList(), o = kniffelOutcome(list);
+    const line = list.map(r => `<span class="score">${playerChip(r.player)} <b>${o.wins[r.player]}</b> ${o.wins[r.player] === 1 ? 'Sieg' : 'Siege'} · ${o.sums[r.player]}</span>`).join('');
+    let status = 'Noch kein Spiel fertig eingetragen.';
+    if (list.length === 1) status = `${o.played} von 6 Spielen eingetragen.`;
+    else if (list.length > 1 && !o.open) status = o.draw ? 'Unentschieden – gleiche Gesamtsumme nach 6 Spielen.' : `👑 ${o.winners.map(playerName).join(' & ')} gewinnt die Partie ${o.by === 'siege' ? 'mit 4 gewonnenen Spielen' : 'über die höhere Gesamtsumme'}.`;
+    else if (o.played) status = `Partie läuft: ${o.played} von 6 Spielen gewertet.`;
+    const foot = el('kn-foot');
+    if (foot) foot.innerHTML = `<div class="session-scores" style="margin-left:0">${line}</div><div class="kn-status">${status}</div>`;
+  };
+  const drawKniffel = () => {
+    if (S.view == null) {
+      el('m-sheet').innerHTML = `
+        <label>Kniffel-Block <span class="settings-sub">(Endsumme je Spiel – oder „Zettel" für jedes Feld)</span></label>
+        <table class="kn-table">
+          <thead><tr><th></th>${S.players.map(p => `<th>${who(p)}</th>`).join('')}<th></th></tr></thead>
+          <tbody>${[0, 1, 2, 3, 4, 5].map(i => `<tr><td class="kn-l">${i + 1}. Spiel</td>
+            ${S.players.map((p, pi) => { const c = knCol(S.data[p].spiele[i]); return `<td>${c.hasFields
+              ? `<button class="kn-val" data-open="${i}">${c.total}${c.complete ? '' : '…'}</button>`
+              : `<input type="text" class="kn-t" inputmode="numeric" data-pi="${pi}" data-i="${i}" value="${c.total ?? ''}">`}</td>`; }).join('')}
+            <td><button class="btn small subtle" data-open="${i}">Zettel</button></td></tr>`).join('')}</tbody>
+        </table>
+        <div id="kn-foot"></div>
+        <p class="settings-sub" style="margin-top:6px">Sieger ist, wer 4 Spiele gewinnt – sonst nach 6 Spielen die höhere Gesamtsumme. Zwischenstände könnt ihr jederzeit speichern und später weiterspielen.</p>`;
+      el('m-sheet').querySelectorAll('.kn-t').forEach(inp => inp.oninput = () => {
+        const p = S.players[Number(inp.dataset.pi)], i = Number(inp.dataset.i);
+        S.data[p].spiele[i] = inp.value.trim() ? { t: inp.value.trim() } : null; S.dirty.add(p + '|' + i); knFoot();
+      });
+      el('m-sheet').querySelectorAll('[data-open]').forEach(b => b.onclick = () => { S.view = Number(b.dataset.open); drawKniffel(); });
+      knFoot();
+      return;
+    }
+    const i = S.view;
+    const fOf = p => { const c = S.data[p].spiele[i]; return (c && c.f) || {}; };
+    const quick = S.players.filter(p => { const c = S.data[p].spiele[i]; return c && !c.f && numOrNull(c.t) != null; });
+    const cell = (p, pi, [k, , fixed]) => fixed
+      ? `<button class="kn-tog" data-pi="${pi}" data-k="${k}" data-v="${fixed}"></button>`
+      : `<input type="text" class="kn-f" inputmode="numeric" data-pi="${pi}" data-k="${k}" value="${esc(fOf(p)[k] ?? '')}">`;
+    const rows = list => list.map(x => `<tr><td class="kn-l">${x[1]}${x[2] ? ` <span class="settings-sub">${x[2]}</span>` : ''}</td>${S.players.map((p, pi) => `<td>${cell(p, pi, x)}</td>`).join('')}</tr>`).join('');
+    const calcRow = (label, key) => `<tr class="kn-calc"><td class="kn-l">${label}</td>${S.players.map((p, pi) => `<td data-calc="${key}-${pi}"></td>`).join('')}</tr>`;
+    el('m-sheet').innerHTML = `
+      <div class="kn-sheet-head">
+        <button class="btn small subtle" id="kn-back">‹ Block</button>
+        <b>${i + 1}. Spiel</b>
+        <span><button class="btn small subtle" id="kn-prev" ${i === 0 ? 'disabled' : ''}>‹</button> <button class="btn small subtle" id="kn-next" ${i === 5 ? 'disabled' : ''}>›</button></span>
+      </div>
+      ${quick.length ? `<p class="settings-sub">Für ${quick.map(playerName).join(' und ')} steht hier schon eine Endsumme. Sobald ihr Felder ausfüllt, zählen die Felder.</p>` : ''}
+      <table class="kn-table kn-sheet">
+        <thead><tr><th></th>${S.players.map(p => `<th>${who(p)}</th>`).join('')}</tr></thead>
+        <tbody>${rows(KN_UP)}${calcRow('gesamt', 'up')}${calcRow('Bonus ab 63', 'bo')}${rows(KN_LOW)}${calcRow('unterer Teil', 'lo')}${calcRow('Endsumme', 'to')}</tbody>
+      </table>
+      <p class="settings-sub" style="margin-top:6px">Feste Felder antippen: einmal = Punkte, zweimal = gestrichen (0), dreimal = wieder leer.</p>`;
+    const paint = () => {
+      S.players.forEach((p, pi) => {
+        const c = knCol(S.data[p].spiele[i]), set = (k, v) => { const td = el('m-sheet').querySelector(`[data-calc="${k}-${pi}"]`); if (td) td.textContent = v; };
+        set('up', c.hasFields ? c.upper : ''); set('bo', c.hasFields ? (c.bonus ? '+35' : `noch ${Math.max(0, 63 - c.upper)}`) : '');
+        set('lo', c.hasFields ? c.lower : ''); set('to', c.total == null ? '' : c.total + (c.complete ? '' : '…'));
+      });
+      el('m-sheet').querySelectorAll('.kn-tog').forEach(b => {
+        const v = numOrNull(fOf(S.players[Number(b.dataset.pi)])[b.dataset.k]);
+        b.textContent = v == null ? '' : v === 0 ? '✗' : v; b.classList.toggle('zero', v === 0); b.classList.toggle('set', v > 0);
+      });
+    };
+    const setField = (p, k, v) => {
+      const cur = S.data[p].spiele[i], f = (cur && cur.f) ? cur.f : {};
+      if (v === '' || v == null) delete f[k]; else f[k] = v;
+      S.data[p].spiele[i] = Object.keys(f).length ? { f } : (cur && !cur.f ? cur : null);
+      S.dirty.add(p + '|' + i); paint();
+    };
+    el('m-sheet').querySelectorAll('.kn-f').forEach(inp => inp.oninput = () => {
+      const n = numOrNull(inp.value);
+      inp.classList.toggle('bad', inp.value.trim() !== '' && (n == null || !knValid(inp.dataset.k, n)));
+      setField(S.players[Number(inp.dataset.pi)], inp.dataset.k, inp.value.trim());
+    });
+    el('m-sheet').querySelectorAll('.kn-tog').forEach(b => b.onclick = () => {
+      const p = S.players[Number(b.dataset.pi)], v = numOrNull(fOf(p)[b.dataset.k]);
+      setField(p, b.dataset.k, v == null ? Number(b.dataset.v) : v === 0 ? '' : 0);
+    });
+    el('kn-back').onclick = () => { S.view = null; drawKniffel(); };
+    el('kn-prev').onclick = () => { S.view = i - 1; drawKniffel(); };
+    el('kn-next').onclick = () => { S.view = i + 1; drawKniffel(); };
+    paint();
+  };
+  const collectKniffel = () => {
+    // Was der Partner inzwischen auf seinem Handy gespeichert hat, bleibt erhalten: nur selbst angefasste Spiele überschreiben
+    if (!isNew) for (const r of resultsOf(session.id)) {
+      if (!S.data[r.player]) { S.players.push(r.player); S.data[r.player] = { score: '', note: '', f: {}, spiele: [] }; }
+      const fresh = (r.details || {}).spiele || [];
+      for (let i = 0; i < 6; i++) if (!S.dirty.has(r.player + '|' + i)) S.data[r.player].spiele[i] = fresh[i] || null;
+    }
+    const results = [];
+    for (const p of S.players) {
+      const spiele = [];
+      for (let i = 0; i < 6; i++) {
+        const c = S.data[p].spiele[i];
+        if (!c) { spiele.push(null); continue; }
+        if (c.f) {
+          const f = {};
+          for (const k of KN_KEYS) {
+            const raw = String(c.f[k] ?? '').trim();
+            if (!raw) continue;
+            const n = numOrNull(raw);
+            if (n == null || !knValid(k, n)) throw `${playerName(p)}, ${i + 1}. Spiel: „${raw}" passt nicht ins Feld ${KN_LABEL[k]}.`;
+            f[k] = n;
+          }
+          spiele.push(Object.keys(f).length ? { f } : null);
+        } else {
+          const raw = String(c.t ?? '').trim();
+          if (!raw) { spiele.push(null); continue; }
+          const n = numOrNull(raw);
+          if (n == null || n > 1000) throw `${playerName(p)}, ${i + 1}. Spiel: „${raw}" ist keine gültige Endsumme.`;
+          spiele.push({ t: n });
+        }
+      }
+      while (spiele.length && !spiele[spiele.length - 1]) spiele.pop();
+      if (!spiele.length) continue;
+      results.push({ player: p, score: spiele.reduce((a, c) => a + (knCol(c).total || 0), 0), note: '', details: { spiele } });
+    }
+    if (!results.length) throw 'Mindestens ein Spiel eintragen.';
+    return results;
+  };
+
+  const draw = () => (tpl() === 'kniffel' ? drawKniffel() : drawFields());
   const showTour = () => {
-    const list = tournamentsFor(document.getElementById('m-game').value, document.getElementById('m-day').value || todayISO());
-    document.getElementById('m-tour').innerHTML = list.length
+    const list = tournamentsFor(el('m-game').value, el('m-day').value || todayISO());
+    el('m-tour').innerHTML = list.length
       ? 'Zählt für: ' + list.map(t => `<b>${esc(t.emoji || '🏆')} ${esc(t.name)}</b>`).join(', ')
       : '<span class="settings-sub">Zählt für kein Turnier</span>';
   };
-  document.getElementById('m-game').onchange = showTour;
-  document.getElementById('m-day').onchange = showTour;
-  showTour();
-  document.getElementById('m-add-guest').onclick = () => {
-    document.getElementById('m-rows').insertAdjacentHTML('beforeend', rowHTML('', true, null));
-    const names = document.querySelectorAll('#m-rows .r-name'); names[names.length - 1].focus();
+  el('m-game').onchange = () => { S.gameId = el('m-game').value; S.view = null; showTour(); draw(); };
+  el('m-day').onchange = showTour;
+  showTour(); draw();
+  el('m-add-guest').onclick = () => {
+    const name = (prompt('Name des Mitspielers') || '').trim().slice(0, 40);
+    if (!name) return;
+    if (S.players.some(p => playerName(p).toLowerCase() === name.toLowerCase() || p.toLowerCase() === name.toLowerCase())) { el('m-err').textContent = `${name} steht schon drin.`; return; }
+    S.players.push(name); S.data[name] = { score: '', note: '', f: {}, spiele: [] }; draw();
   };
-  document.getElementById('m-cancel').onclick = closeModal;
-  document.getElementById('m-save').onclick = async () => {
-    const err = document.getElementById('m-err');
-    const results = [];
-    for (const row of document.querySelectorAll('#m-rows [data-row]')) {
-      const person = row.querySelector('.r-person')?.dataset.person;
-      const name = person || row.querySelector('.r-name').value.trim();
-      const raw = row.querySelector('.r-score').value.trim().replace(/\s/g, '').replace('−', '-');
-      if (!raw) continue;
-      if (!name) { err.textContent = 'Bitte einen Namen für den Mitspieler eintragen.'; return; }
-      if (!/^-?\d+$/.test(raw)) { err.textContent = `„${raw}" ist keine ganze Zahl.`; return; }
-      if (results.some(r => r.player.toLowerCase() === name.toLowerCase())) { err.textContent = `${name} steht doppelt drin.`; return; }
-      results.push({ player: name, score: Number(raw), note: row.querySelector('.r-note').value.trim() });
-    }
-    if (!results.length) { err.textContent = 'Mindestens eine Punktzahl eintragen.'; return; }
-    const fields = { game_id: document.getElementById('m-game').value, played_on: document.getElementById('m-day').value || todayISO(), note: document.getElementById('m-note').value.trim() };
+  el('m-cancel').onclick = closeModal;
+  el('m-save').onclick = async () => {
+    const err = el('m-err'); err.textContent = '';
+    const g = gameOf(S.gameId), kn = tplOf(g) === 'kniffel';
+    let results;
+    try { results = kn ? collectKniffel() : collectFields(); } catch (msg) { err.textContent = String(msg); return; }
+    const fields = { game_id: S.gameId, played_on: el('m-day').value || todayISO(), note: el('m-note').value.trim() };
+    const before = isNew ? null : outcomeOf(session);
+    const others = scoreEntries(g, isNew ? null : session.id), oldOwn = isNew ? [] : scoreEntries(g).filter(e => e.sid === session.id);
     try {
       let s;
       if (isNew) s = await store.addSession({ ...fields, created_by: me }, results);
       else { await store.updateSession(session.id, fields, results); s = { ...session, ...fields }; }
       closeModal(); render();
-      const g = gameOf(fields.game_id);
       const o = outcomeOf(s);
-      const scores = results.map(r => r.score).join(' : ');
-      if (isNew && results.length > 1) {
-        const msg = o.draw ? `Unentschieden bei ${g.name} (${scores})` : `${o.winners.map(playerName).join(' & ')} gewinnt ${g.name} (${scores})`;
+      const mine = bestEntry(g, scoreEntries(g).filter(e => e.sid === s.id));
+      const better = (a, b) => !b || (g.higher_wins === false ? a.value < b.value : a.value > b.value);
+      const rec = mine && others.length && better(mine, bestEntry(g, others)) && better(mine, bestEntry(g, oldOwn))
+        ? ` 🏅 Neuer ${g.name}-Rekord: ${mine.value} (${playerName(mine.player)})` : '';
+      let msg = null;
+      if (kn) {
+        const stand = results.map(r => o.wins[r.player]).join(' : ');
+        if (results.length > 1 && !o.open && (isNew || !before || before.open !== false))
+          msg = o.draw ? `Unentschieden bei ${g.name} (${results.map(r => r.score).join(' : ')})` : `${o.winners.map(playerName).join(' & ')} gewinnt die ${g.name}-Partie (${o.by === 'siege' ? stand + ' Spiele' : results.map(r => r.score).join(' : ') + ' Punkte'})`;
+      } else if (isNew && results.length > 1) {
+        const scores = results.map(r => r.score).join(' : ');
+        msg = o.draw ? `Unentschieden bei ${g.name} (${scores})` : `${o.winners.map(playerName).join(' & ')} gewinnt ${g.name} (${scores})`;
+      }
+      if (msg) {
         if (o.winners.includes(me) && !o.draw) rainHearts(30);
-        showToast(msg + ' ♡');
-        notify(`${g.emoji} ${g.name}`, msg + ' – eingetragen von ' + nameOf(me) + '.');
-      } else showToast('Gespeichert ♡');
+        showToast(msg + ' ♡' + rec);
+        notify(`${g.emoji} ${g.name}`, msg + rec + ' – eingetragen von ' + nameOf(me) + '.');
+      } else {
+        showToast((kn && o.open ? 'Zwischenstand gespeichert ♡' : 'Gespeichert ♡') + rec);
+        if (rec) notify(`${g.emoji} ${g.name}`, rec.trim() + ' – eingetragen von ' + nameOf(me) + '.');
+      }
     } catch (e) { console.warn(e); err.textContent = 'Speichern hat nicht geklappt: ' + (e.message || e); }
   };
-  if (!isNew) document.getElementById('m-delete').onclick = async () => {
+  if (!isNew) el('m-delete').onclick = async () => {
     if (!confirm('Diese Partie löschen?')) return;
     await store.deleteSession(session.id); closeModal(); render();
   };
+}
+
+// Rekordseite eines Spiels: Bestwerte, Werte je Person, alle Partien
+function gameDetailModal(g) {
+  const rec = recordsOf(g);
+  const list = sessionsSorted(store.state.sessions.filter(x => x.game_id === g.id));
+  const unit = tplOf(g) === 'kniffel' ? 'Spiel' : 'Partie';
+  const line = (label, e, extra) => `<div class="hist-row"><span class="grow">${label}</span><span class="hist-count">${e.value}</span><span class="settings-sub">${esc(playerName(e.player))} · ${fmtDay(e.day)}${extra || ''}</span></div>`;
+  const duel = (label, d) => `<div class="hist-row"><span class="grow">${label}</span><span class="hist-count">${d.winner.value} : ${d.loser.value}</span><span class="settings-sub">${esc(playerName(d.winner.player))} · ${fmtDay(d.winner.day)}</span></div>`;
+  openModal(`
+    <h3>${esc(g.emoji + ' ' + g.name)} · Rekorde</h3>
+    ${rec ? `
+      ${line(unit === 'Spiel' ? 'Höchstes Spiel' : 'Höchste Punktzahl', rec.hi)}
+      ${line(unit === 'Spiel' ? 'Niedrigstes Spiel' : 'Niedrigste Punktzahl', rec.lo)}
+      ${rec.big ? duel('Höchster Sieg', rec.big) : ''}
+      ${rec.close && rec.close !== rec.big ? duel('Knappster Sieg', rec.close) : ''}
+      <div class="hist-group-title" style="margin-top:10px">Je Person (${unit === 'Spiel' ? 'einzelne Spiele' : 'Partien'})</div>
+      <table class="rec-table"><thead><tr><th></th><th>Anz.</th><th>Best</th><th>Tief</th><th>Ø</th></tr></thead><tbody>
+        ${rec.per.map(x => `<tr><td>${playerChip(x.player)} ${esc(playerName(x.player))}</td><td>${x.n}</td><td><b>${g.higher_wins === false ? x.min : x.max}</b></td><td>${g.higher_wins === false ? x.max : x.min}</td><td>${x.avg}</td></tr>`).join('')}
+      </tbody></table>
+      ${rec.extras.length ? `<div class="hist-group-title" style="margin-top:10px">Besonderes</div>${rec.extras.map(x => `<div class="hist-row"><span class="grow">${x}</span></div>`).join('')}` : ''}
+      <div class="hist-group-title" style="margin-top:10px">Bilanz</div>${standingsHTML(list)}
+      <div class="hist-group-title" style="margin-top:10px">Alle Partien (${list.length})</div>
+      <div class="rec-sessions">${list.map(sessionRowHTML).join('')}</div>`
+    : '<p class="empty-note">Noch keine Partie – der erste Rekord wartet. 🎲</p>'}
+    <div class="modal-actions">
+      <button class="btn small subtle" id="m-edit-game">Spiel bearbeiten</button>
+      <button class="btn small subtle" id="m-cancel">Schließen</button>
+      <button class="btn small primary" id="m-new">+ Partie</button>
+    </div>`);
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-edit-game').onclick = () => gameModal(g);
+  document.getElementById('m-new').onclick = () => sessionModal(null, g.id);
+  document.querySelectorAll('#modal-wrap [data-session]').forEach(el => el.onclick = () => sessionModal(store.state.sessions.find(x => x.id === el.dataset.session)));
 }
 
 function tournamentModal(t) {
@@ -1831,6 +2224,8 @@ function gameModal(g) {
     <input type="text" id="m-emoji" value="${g ? esc(g.emoji || '') : ''}" placeholder="🎲" maxlength="4">
     <label>Wer gewinnt?</label>
     <select id="m-hw"><option value="1" ${!g || g.higher_wins !== false ? 'selected' : ''}>Die meisten Punkte</option><option value="0" ${g && g.higher_wins === false ? 'selected' : ''}>Die wenigsten Punkte</option></select>
+    <label>Punktezettel</label>
+    <select id="m-tpl">${Object.entries(TEMPLATE_NAMES).map(([k, v]) => `<option value="${k}" ${tplOf(g) === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     <div class="modal-actions">
       ${isNew ? '' : '<button class="btn small danger" id="m-delete">Ausblenden</button>'}
       <button class="btn small subtle" id="m-cancel">Abbrechen</button>
@@ -1840,7 +2235,7 @@ function gameModal(g) {
   document.getElementById('m-save').onclick = async () => {
     const name = document.getElementById('m-name').value.trim();
     if (!name) return;
-    const f = { name, emoji: document.getElementById('m-emoji').value.trim() || '🎲', higher_wins: document.getElementById('m-hw').value === '1' };
+    const f = { name, emoji: document.getElementById('m-emoji').value.trim() || '🎲', higher_wins: document.getElementById('m-hw').value === '1', template: document.getElementById('m-tpl').value || null };
     if (isNew) await store.addGame(f); else await store.updateGame(g.id, f);
     closeModal(); render();
   };
@@ -2136,7 +2531,7 @@ function render() {
   view.querySelectorAll('[data-tournament]').forEach(el => el.onclick = () => tournamentModal(store.state.tournaments.find(t => t.id === el.dataset.tournament)));
   const addGame = document.getElementById('add-game');
   if (addGame) addGame.onclick = () => gameModal(null);
-  view.querySelectorAll('[data-game]').forEach(el => el.onclick = () => gameModal(store.state.games.find(g => g.id === el.dataset.game)));
+  view.querySelectorAll('[data-game]').forEach(el => el.onclick = () => gameDetailModal(store.state.games.find(g => g.id === el.dataset.game)));
   view.querySelectorAll('[data-be]').forEach(b => b.onclick = () => {
     me = b.dataset.be;
     try { localStorage.setItem('wilma-me', me); } catch (e) {}
