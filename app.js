@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.4.0';
+const APP_VERSION = '3.4.1';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -2079,6 +2079,16 @@ function sessionModal(session, gameId) {
   el('m-save').onclick = async () => {
     const err = el('m-err'); err.textContent = '';
     const g = gameOf(S.gameId), kn = tplOf(g) === 'kniffel';
+    // Erst den neuesten Stand holen, damit Einträge vom anderen Handy nicht überschrieben werden
+    if (kn) {
+      el('m-save').disabled = true;
+      const ok = await store.refresh();
+      if (el('m-save')) el('m-save').disabled = false; else return;
+      if (!ok) { err.textContent = 'Keine Verbindung – bitte gleich noch einmal speichern, damit nichts vom anderen Handy verloren geht.'; return; }
+      if (!isNew && !store.state.sessions.some(x => x.id === session.id)) { err.textContent = 'Diese Partie wurde inzwischen gelöscht.'; return; }
+      const open = store.state.sessions.find(x => x.game_id === S.gameId && outcomeOf(x).open);
+      if (isNew && open && !confirm(`Es läuft schon eine offene ${g.name}-Partie vom ${fmtDay(open.played_on)}. Trotzdem eine neue anlegen?`)) return;
+    }
     let results;
     try { results = kn ? collectKniffel() : collectFields(); } catch (msg) { err.textContent = String(msg); return; }
     const fields = { game_id: S.gameId, played_on: el('m-day').value || todayISO(), note: el('m-note').value.trim() };
@@ -2605,6 +2615,7 @@ function switchTab(tab) {
   currentTab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   render();
+  if (tab === 'spiele' && store) store.refresh();
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll('.tab').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.tab); });
@@ -2696,7 +2707,7 @@ setInterval(() => {
   }
 }, 30000);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && store) render();
+  if (!document.hidden && store) { render(); store.refresh(); }
 });
 
 /* ---------- Update-Erkennung ---------- */

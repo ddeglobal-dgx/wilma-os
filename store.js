@@ -83,6 +83,7 @@ function migrateState(state) {
 /* ---------- Lokaler Speicher ---------- */
 class LocalStore {
   constructor() { this.mode = 'local'; this.onChange = null; }
+  async refresh() { return true; }
 
   async init() {
     const raw = localStorage.getItem(LS_KEY) || localStorage.getItem(LEGACY_LS_KEY);
@@ -342,6 +343,22 @@ class CloudStore {
     if (d.todos.length) await this.sb.from('todos').insert(d.todos);
   }
 
+  // Frisch aus der Cloud laden – iOS kappt die Live-Verbindung im Hintergrund, verpasste Änderungen kommen sonst nie an
+  async refresh() {
+    if (this._refreshing) return this._refreshing;
+    this._refreshing = (async () => {
+      try {
+        await this._loadAll();
+        localStorage.setItem(LS_KEY + '-cloudcache', JSON.stringify(this.state));
+        this.online = true;
+        if (this.onChange) this.onChange();
+        return true;
+      } catch (e) { console.warn('Aktualisieren fehlgeschlagen', e); return false; }
+      finally { this._refreshing = null; }
+    })();
+    return this._refreshing;
+  }
+
   _subscribe() {
     this.sb.channel('wilma-sync')
       .on('postgres_changes', { event: '*', schema: 'public' }, async () => {
@@ -563,9 +580,12 @@ class CloudStore {
     const rows = results.map(r => ({ note: '', details: null, ...r, session_id: id }));
     this.state.results = this.state.results.filter(r => r.session_id !== id).concat(rows); this._cache();
     await this.sb.from('game_sessions').update(patch).eq('id', id);
-    await this.sb.from('game_results').delete().eq('session_id', id);
-    const b = await this.sb.from('game_results').insert(rows);
+    // Zeilen einzeln überschreiben statt alles löschen und neu schreiben: zwei Handys kommen sich so nicht in die Quere
+    const b = await this.sb.from('game_results').upsert(rows, { onConflict: 'session_id,player' });
     if (b.error) throw b.error;
+    const keep = rows.map(r => r.player);
+    const old = await this.sb.from('game_results').select('player').eq('session_id', id);
+    for (const o of (old.data || [])) if (!keep.includes(o.player)) await this.sb.from('game_results').delete().eq('session_id', id).eq('player', o.player);
   }
   async deleteSession(id) {
     this.state.sessions = this.state.sessions.filter(x => x.id !== id);
