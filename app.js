@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.4.2';
+const APP_VERSION = '3.4.3';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -1539,18 +1539,14 @@ function resultsOf(sid) {
    games.template: 'kniffel' | 'clever3' | 'azul' | null (einfach: nur Endpunktzahl).
    game_results.details (jsonb): Kniffel { spiele: [ {t: Summe} | {f: {Feld: Punkte}} | null, … bis 6 ] },
    Clever hoch drei { gelb, tuerkis, blau, braun, rosa, fuechse }, Azul { basis, reihen, spalten, farben }.
-   Kniffel-Partie: wer 4 der 6 Spiele gewinnt, gewinnt – sonst nach 6 Spielen die höhere Gesamtsumme. */
+   Serien-Partien (SERIES): Kniffel = 6 Spiele, 4 Siege gewinnen; Azul = 3 Spiele, 2 Siege gewinnen.
+   Reicht es nicht zu den nötigen Siegen, entscheidet nach dem letzten Spiel die höhere Gesamtsumme.
+   Azul speichert wie Kniffel { spiele: [ {t: Endpunktzahl}, … ] }, nur ohne Zettel. */
 const KN_UP = [['1', 'Einser'], ['2', 'Zweier'], ['3', 'Dreier'], ['4', 'Vierer'], ['5', 'Fünfer'], ['6', 'Sechser']];
 const KN_LOW = [['dp', 'Dreierpasch'], ['vp', 'Viererpasch'], ['fh', 'Full House', 25], ['ks', 'Kleine Straße', 30], ['gs', 'Große Straße', 40], ['kn', 'Kniffel', 50], ['ch', 'Chance']];
 const KN_KEYS = [...KN_UP, ...KN_LOW].map(x => x[0]);
 const KN_LABEL = Object.fromEntries([...KN_UP, ...KN_LOW].map(x => [x[0], x[1]]));
 const FIELD_SHEETS = {
-  azul: {
-    hint: 'Optional: Stand vor der Schlusswertung und volle Reihen, Spalten, Farben eintragen – dann rechnet die App.',
-    fields: [['basis', 'Vor Schluss'], ['reihen', 'Reihen ×2', 5], ['spalten', 'Spalten ×7', 5], ['farben', 'Farben ×10', 5]],
-    need: ['basis'],
-    compute: d => d.basis + 2 * (d.reihen || 0) + 7 * (d.spalten || 0) + 10 * (d.farben || 0),
-  },
   clever3: {
     hint: 'Optional: Punkte je Farbbereich und Anzahl Füchse eintragen – dann rechnet die App (Fuchs = schwächster Bereich).',
     fields: [['gelb', 'Gelb'], ['tuerkis', 'Türkis'], ['blau', 'Blau'], ['braun', 'Braun'], ['rosa', 'Rosa'], ['fuechse', 'Füchse 🦊', 12]],
@@ -1558,7 +1554,10 @@ const FIELD_SHEETS = {
     compute: d => { const a = [d.gelb, d.tuerkis, d.blau, d.braun, d.rosa]; return a.reduce((x, y) => x + y, 0) + (d.fuechse || 0) * Math.min(...a); },
   },
 };
-const TEMPLATE_NAMES = { '': 'Einfach (nur Endpunktzahl)', kniffel: 'Kniffel-Block (6 Spiele)', clever3: 'Clever hoch drei', azul: 'Azul' };
+const TEMPLATE_NAMES = { '': 'Einfach (nur Endpunktzahl)', kniffel: 'Kniffel-Block (6 Spiele, 4 Siege)', clever3: 'Clever hoch drei', azul: 'Azul (3 Spiele, 2 Siege)' };
+const SERIES = { kniffel: { n: 6, need: 4, sheet: true }, azul: { n: 3, need: 2, sheet: false } };
+function seriesOf(g) { return SERIES[tplOf(g)] || null; }
+function idx(n) { return Array.from({ length: n }, (_, i) => i); }
 function tplOf(g) { return (g && g.template) || ''; }
 function numOrNull(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -1589,23 +1588,24 @@ function knValid(k, n) {
   return n === 0 || (n >= 5 && n <= 30);
 }
 // list: [{ player, details: { spiele } }] → Stand der Kniffel-Partie
-function kniffelOutcome(list) {
-  const P = list.map(r => ({ player: r.player, cols: [0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i])) }));
+function kniffelOutcome(list, cfg = SERIES.kniffel) {
+  const N = cfg.n;
+  const P = list.map(r => ({ player: r.player, cols: idx(N).map(i => knCol(((r.details || {}).spiele || [])[i])) }));
   const wins = {}, sums = {};
   for (const p of P) { wins[p.player] = 0; sums[p.player] = p.cols.reduce((a, c) => a + (c.total || 0), 0); }
   let played = 0;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < N; i++) {
     if (!P.length || !P.every(p => p.cols[i].complete)) continue;
     played++;
     const best = Math.max(...P.map(p => p.cols[i].total));
     const top = P.filter(p => p.cols[i].total === best);
     if (top.length === 1) wins[top[0].player]++;
   }
-  const base = { wins, sums, played, kniffel: true };
-  if (P.length < 2) return { ...base, winners: [], draw: false, open: played < 6 };
-  const four = P.filter(p => wins[p.player] >= 4);
+  const base = { wins, sums, played, kniffel: true, n: N, need: cfg.need };
+  if (P.length < 2) return { ...base, winners: [], draw: false, open: played < N };
+  const four = P.filter(p => wins[p.player] >= cfg.need);
   if (four.length) return { ...base, winners: four.map(p => p.player), draw: false, open: false, by: 'siege' };
-  if (played === 6) {
+  if (played === N) {
     const best = Math.max(...P.map(p => sums[p.player]));
     const winners = P.filter(p => sums[p.player] === best).map(p => p.player);
     return { ...base, winners, draw: winners.length > 1, open: false, by: 'summe' };
@@ -1614,36 +1614,37 @@ function kniffelOutcome(list) {
 }
 // Ausblick für eine laufende Kniffel-Partie zu zweit: Punktedifferenz und was jeder noch braucht.
 // Gerechnet wird nur mit Spielen, die für beide fertig eingetragen sind.
-function kniffelOutlook(list) {
+function kniffelOutlook(list, cfg = SERIES.kniffel) {
+  const N = cfg.n, NEED = cfg.need;
   if (list.length !== 2) return [];
-  const o = kniffelOutcome(list);
+  const o = kniffelOutcome(list, cfg);
   if (!o.played) return [];
-  const cols = r => [0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i]));
+  const cols = r => idx(N).map(i => knCol(((r.details || {}).spiele || [])[i]));
   const C = list.map(cols), sum = [0, 0];
-  for (let i = 0; i < 6; i++) if (C[0][i].complete && C[1][i].complete) { sum[0] += C[0][i].total; sum[1] += C[1][i].total; }
+  for (let i = 0; i < N; i++) if (C[0][i].complete && C[1][i].complete) { sum[0] += C[0][i].total; sum[1] += C[1][i].total; }
   const P = list.map((r, k) => ({ p: r.player, name: esc(playerName(r.player)), w: o.wins[r.player], L: sum[k] - sum[1 - k] }));
   const lines = [];
   const lead = P.find(x => x.L > 0);
   lines.push(lead ? `Punkte: <b>${lead.name} liegt ${lead.L} vorn</b> (${sum[0]} : ${sum[1]}).` : `Punkte: <b>Gleichstand</b> (${sum[0]} : ${sum[1]}).`);
   if (!o.open) return lines;
-  const rest = 6 - o.played, next = o.played + 1;
+  const rest = N - o.played, next = o.played + 1;
   if (rest === 1) {
     for (const [x, y] of [[P[0], P[1]], [P[1], P[0]]]) {
       let t;
-      if (x.L > 0) t = y.w + 1 >= 4 ? `darf das ${next}. Spiel nicht verlieren.`
+      if (x.L > 0) t = y.w + 1 >= NEED ? `darf das ${next}. Spiel nicht verlieren.`
         : x.L === 1 ? `darf das ${next}. Spiel nicht verlieren – Gleichstand im Spiel reicht.`
         : `gewinnt die Partie auch bei einer Niederlage im ${next}. Spiel, solange sie höchstens <b>${x.L - 1}</b> Punkte beträgt.`;
-      else if (x.w + 1 >= 4 || x.L === 0) t = `gewinnt die Partie mit einem Sieg im ${next}. Spiel.`;
+      else if (x.w + 1 >= NEED || x.L === 0) t = `gewinnt die Partie mit einem Sieg im ${next}. Spiel.`;
       else t = `muss das ${next}. Spiel mit mehr als <b>${-x.L}</b> Punkten Vorsprung gewinnen (genau ${-x.L} = unentschieden).`;
       lines.push(`${playerChip(x.p)} ${x.name} ${t}`);
     }
     return lines;
   }
   for (const [x, y] of [[P[0], P[1]], [P[1], P[0]]]) {
-    const need = 4 - x.w;
+    const need = NEED - x.w;
     lines.push(need <= rest
       ? `${playerChip(x.p)} ${x.name} ${need === 1 ? 'fehlt' : 'fehlen'} noch <b>${need}</b> ${need === 1 ? 'Sieg' : 'Siege'} aus ${rest} Spielen zum Partiesieg.`
-      : `${playerChip(x.p)} ${x.name} schafft keine 4 Siege mehr und gewinnt nur noch über die höhere Gesamtsumme, falls ${y.name} unter 4 Siegen bleibt.`);
+      : `${playerChip(x.p)} ${x.name} schafft keine ${NEED} Siege mehr und gewinnt nur noch über die höhere Gesamtsumme, falls ${y.name} unter ${NEED} Siegen bleibt.`);
   }
   return lines;
 }
@@ -1651,7 +1652,7 @@ function outcomeOf(session) {
   const res = resultsOf(session.id);
   if (!res.length) return { winners: [], draw: false };
   const g = gameOf(session.game_id);
-  if (tplOf(g) === 'kniffel' && res.some(r => r.details && r.details.spiele)) return kniffelOutcome(res);
+  if (seriesOf(g) && res.some(r => r.details && r.details.spiele)) return kniffelOutcome(res, seriesOf(g));
   const best = (g && g.higher_wins === false) ? Math.min(...res.map(r => r.score)) : Math.max(...res.map(r => r.score));
   let winners = res.filter(r => r.score === best).map(r => r.player);
   // Clever hoch drei: bei Gleichstand gewinnt der höchste Einzelbereich (Spielregel)
@@ -1667,7 +1668,7 @@ function scoreEntries(g, exceptSid) {
   for (const s of store.state.sessions) {
     if (s.game_id !== g.id || s.id === exceptSid) continue;
     for (const r of resultsOf(s.id)) {
-      const sp = tplOf(g) === 'kniffel' && r.details && r.details.spiele;
+      const sp = seriesOf(g) && r.details && r.details.spiele;
       if (sp) sp.forEach((c, i) => { const k = knCol(c); if (k.complete) out.push({ player: r.player, value: k.total, day: s.played_on, sid: s.id, round: i, col: c, calc: k }); });
       else out.push({ player: r.player, value: r.score, day: s.played_on, sid: s.id, round: 0, details: r.details });
     }
@@ -1720,10 +1721,6 @@ function recordsOf(g) {
       if (!blk || sum > blk.value) blk = { value: sum, player: r.player, day: s.played_on };
     }
     if (blk) extras.push(`Bester ganzer Block (6 Spiele): <b>${blk.value}</b> von ${who(blk)}`);
-  }
-  if (tpl === 'azul') {
-    const b = by(entries.filter(e => e.details).map(e => ({ ...e, bonus: 2 * (e.details.reihen || 0) + 7 * (e.details.spalten || 0) + 10 * (e.details.farben || 0) })), (e, a) => e.bonus > a.bonus);
-    if (b) extras.push(`Höchste Schlusswertung: <b>${b.bonus}</b> von ${who(b)}`);
   }
   if (tpl === 'clever3') {
     const det = entries.filter(e => e.details);
@@ -1790,16 +1787,16 @@ function sessionRowHTML(s) {
   const scores = o.kniffel
     ? res.map(r => `<span class="score ${crown(r.player) ? 'win' : ''}">${playerChip(r.player)} ${o.wins[r.player]} ${o.wins[r.player] === 1 ? 'Sieg' : 'Siege'} · ${o.sums[r.player]}${crown(r.player) ? ' 👑' : ''}</span>`).join('')
     : res.map(r => `<span class="score ${crown(r.player) ? 'win' : ''}">${playerChip(r.player)} ${r.score}${crown(r.player) ? ' 👑' : ''}${r.note ? ` <span class="settings-sub">${esc(r.note)}</span>` : ''}</span>`).join('');
-  const cols = o.kniffel ? res.map(r => `<div class="settings-sub kn-line">${playerChip(r.player)} ${[0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i])).filter(c => c.started).map(c => c.total + (c.complete ? '' : '…')).join(' · ')}</div>`).join('') : '';
+  const cols = o.kniffel ? res.map(r => `<div class="settings-sub kn-line">${playerChip(r.player)} ${idx(o.n).map(i => knCol(((r.details || {}).spiele || [])[i])).filter(c => c.started).map(c => c.total + (c.complete ? '' : '…')).join(' · ')}</div>`).join('') : '';
   return `
     <div class="session-row" data-session="${s.id}" role="button" tabindex="0">
       <div class="session-head">
         <span class="exp-day">${fmtDay(s.played_on)}</span>
-        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.open ? ` <span class="badge live-badge">läuft · ${o.played} von 6</span>` : ''}${o.draw ? ' <span class="badge">unentschieden</span>' : ''}${tournamentsFor(s.game_id, s.played_on).map(t => ` <span class="badge tour-badge">${esc(t.emoji || '🏆')} ${esc(t.name)}</span>`).join('')}</span>
+        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.open ? ` <span class="badge live-badge">läuft · ${o.played} von ${o.n}</span>` : ''}${o.draw ? ' <span class="badge">unentschieden</span>' : ''}${tournamentsFor(s.game_id, s.played_on).map(t => ` <span class="badge tour-badge">${esc(t.emoji || '🏆')} ${esc(t.name)}</span>`).join('')}</span>
       </div>
       <div class="session-scores">${scores}</div>
       ${cols ? `<div class="kn-lines">${cols}</div>` : ''}
-      ${o.kniffel && o.open ? `<div class="kn-lines kn-outlook">${kniffelOutlook(res).map(x => `<div class="kn-look">${x}</div>`).join('')}</div>` : ''}
+      ${o.kniffel && o.open ? `<div class="kn-lines kn-outlook">${kniffelOutlook(res, seriesOf(g) || SERIES.kniffel).map(x => `<div class="kn-look">${x}</div>`).join('')}</div>` : ''}
       ${s.note ? `<div class="settings-sub">${esc(s.note)}</div>` : ''}
     </div>`;
 }
@@ -1833,7 +1830,7 @@ function renderSpiele() {
 
   const quick = `
     <div class="card spiele-start">
-${sessions.filter(x => outcomeOf(x).open).slice(0, 2).map(x => { const o = outcomeOf(x), g = gameOf(x.game_id); return `<button class="btn primary" data-session="${x.id}" style="margin-bottom:8px">▶ ${esc(g ? g.name : 'Partie')} fortsetzen (${o.played} von 6 Spielen)</button>`; }).join('')}
+${sessions.filter(x => outcomeOf(x).open).slice(0, 2).map(x => { const o = outcomeOf(x), g = gameOf(x.game_id); return `<button class="btn primary" data-session="${x.id}" style="margin-bottom:8px">▶ ${esc(g ? g.name : 'Partie')} fortsetzen (${o.played} von ${o.n} Spielen)</button>`; }).join('')}
       <button class="btn ${sessions.some(x => outcomeOf(x).open) ? '' : 'primary'}" id="add-session">+ Partie eintragen</button>
       <div class="quick-games">${games.map(g => `<button class="btn small subtle" data-quick-game="${g.id}">${esc(g.emoji)} ${esc(g.name)}</button>`).join('')}</div>
     </div>`;
@@ -1884,14 +1881,16 @@ function sessionModal(session, gameId) {
     const d = (r && r.details) || {};
     S.data[p] = {
       score: r ? String(r.score) : '', note: r ? (r.note || '') : '',
-      f: Object.fromEntries(Object.entries(d).filter(([k]) => k !== 'spiele').map(([k, v]) => [k, String(v)])),
-      spiele: (d.spiele || []).map(c => (c ? (c.f ? { f: { ...c.f } } : { t: c.t }) : null)),
+      f: Object.fromEntries(Object.entries(d).filter(([k]) => k !== 'spiele' && !(session && seriesOf(gameOf(session.game_id)))).map(([k, v]) => [k, String(v)])),
+      // Alte Serien-Partie ohne Einzelspiele (nur Endpunktzahl) wird als 1. Spiel übernommen
+      spiele: d.spiele ? d.spiele.map(c => (c ? (c.f ? { f: { ...c.f } } : { t: c.t }) : null)) : (r && session && seriesOf(gameOf(session.game_id)) ? [{ t: r.score }] : []),
     };
   };
   for (const p of PERSON_KEYS) addPlayer(p, existing.find(r => r.player === p));
   for (const r of existing.filter(r => !PERSON_KEYS.includes(r.player))) addPlayer(r.player, r);
   const lockGame = !isNew && existing.some(r => r.details);
   const tpl = () => tplOf(gameOf(S.gameId));
+  const cfg = () => seriesOf(gameOf(S.gameId)) || SERIES.kniffel;
   const who = p => `${playerChip(p)} ${esc(playerName(p))}`;
   const el = id => document.getElementById(id);
 
@@ -1962,7 +1961,7 @@ function sessionModal(session, gameId) {
     for (const p of S.players) {
       const c = fieldCalc(p), raw = S.data[p].score.trim().replace(/\s/g, '').replace('−', '-');
       if (c.bad) throw `${playerName(p)} – ${c.bad}`;
-      if (c.any && !c.complete) throw `${playerName(p)}: Bitte ${tpl() === 'azul' ? 'den Stand vor der Schlusswertung' : 'alle fünf Bereiche'} eintragen – oder die Felder leer lassen.`;
+      if (c.any && !c.complete) throw `${playerName(p)}: Bitte alle fünf Bereiche eintragen – oder die Felder leer lassen.`;
       if (!c.complete && !raw) continue;
       if (!c.complete && !/^-?\d+$/.test(raw)) throw `„${raw}" ist keine ganze Zahl.`;
       results.push({ player: p, score: c.complete ? c.score : Number(raw), note: S.data[p].note.trim(), details: c.complete ? c.vals : null });
@@ -1974,30 +1973,30 @@ function sessionModal(session, gameId) {
   /* --- Kniffel: Block mit 6 Spielen, je Spiel Endsumme oder ganzer Zettel --- */
   const knList = () => S.players.map(p => ({ player: p, details: { spiele: S.data[p].spiele } })).filter(r => r.details.spiele.some(c => knCol(c).started));
   const knFoot = () => {
-    const list = knList(), o = kniffelOutcome(list);
+    const list = knList(), c = cfg(), o = kniffelOutcome(list, c);
     const line = list.map(r => `<span class="score">${playerChip(r.player)} <b>${o.wins[r.player]}</b> ${o.wins[r.player] === 1 ? 'Sieg' : 'Siege'} · ${o.sums[r.player]}</span>`).join('');
     let status = 'Noch kein Spiel fertig eingetragen.';
-    if (list.length === 1) status = `${o.played} von 6 Spielen eingetragen.`;
-    else if (list.length > 1 && !o.open) status = o.draw ? 'Unentschieden – gleiche Gesamtsumme nach 6 Spielen.' : `👑 ${o.winners.map(playerName).join(' & ')} gewinnt die Partie ${o.by === 'siege' ? 'mit 4 gewonnenen Spielen' : 'über die höhere Gesamtsumme'}.`;
-    else if (o.played) status = `Partie läuft: ${o.played} von 6 Spielen gewertet.`;
+    if (list.length === 1) status = `${o.played} von ${c.n} Spielen eingetragen.`;
+    else if (list.length > 1 && !o.open) status = o.draw ? `Unentschieden – gleiche Gesamtsumme nach ${c.n} Spielen.` : `👑 ${o.winners.map(playerName).join(' & ')} gewinnt die Partie ${o.by === 'siege' ? `mit ${c.need} gewonnenen Spielen` : 'über die höhere Gesamtsumme'}.`;
+    else if (o.played) status = `Partie läuft: ${o.played} von ${c.n} Spielen gewertet.`;
     const foot = el('kn-foot');
-    const look = kniffelOutlook(list);
+    const look = kniffelOutlook(list, c);
     if (foot) foot.innerHTML = `<div class="session-scores" style="margin-left:0">${line}</div><div class="kn-status">${status}${look.map(x => `<div class="kn-look">${x}</div>`).join('')}</div>`;
   };
   const drawKniffel = () => {
     if (S.view == null) {
       el('m-sheet').innerHTML = `
-        <label>Kniffel-Block <span class="settings-sub">(Endsumme je Spiel – oder „Zettel" für jedes Feld)</span></label>
-        <table class="kn-table">
-          <thead><tr><th></th>${S.players.map(p => `<th>${who(p)}</th>`).join('')}<th></th></tr></thead>
-          <tbody>${[0, 1, 2, 3, 4, 5].map(i => `<tr><td class="kn-l">${i + 1}. Spiel</td>
+        <label>${cfg().sheet ? 'Kniffel-Block' : 'Spiele dieser Partie'} <span class="settings-sub">(${cfg().sheet ? 'Endsumme je Spiel – oder „Zettel" für jedes Feld' : 'Endpunktzahl je Spiel'})</span></label>
+        <table class="kn-table ${cfg().sheet ? 'has-sheet' : ''}">
+          <thead><tr><th></th>${S.players.map(p => `<th>${who(p)}</th>`).join('')}${cfg().sheet ? '<th></th>' : ''}</tr></thead>
+          <tbody>${idx(cfg().n).map(i => `<tr><td class="kn-l">${i + 1}. Spiel</td>
             ${S.players.map((p, pi) => { const c = knCol(S.data[p].spiele[i]); return `<td>${c.hasFields
               ? `<button class="kn-val" data-open="${i}">${c.total}${c.complete ? '' : '…'}</button>`
               : `<input type="text" class="kn-t" inputmode="numeric" data-pi="${pi}" data-i="${i}" value="${c.total ?? ''}">`}</td>`; }).join('')}
-            <td><button class="btn small subtle" data-open="${i}">Zettel</button></td></tr>`).join('')}</tbody>
+            ${cfg().sheet ? `<td><button class="btn small subtle" data-open="${i}">Zettel</button></td>` : ''}</tr>`).join('')}</tbody>
         </table>
         <div id="kn-foot"></div>
-        <p class="settings-sub" style="margin-top:6px">Sieger ist, wer 4 Spiele gewinnt – sonst nach 6 Spielen die höhere Gesamtsumme. Zwischenstände könnt ihr jederzeit speichern und später weiterspielen.</p>`;
+        <p class="settings-sub" style="margin-top:6px">Sieger ist, wer ${cfg().need} Spiele gewinnt – sonst nach ${cfg().n} Spielen die höhere Gesamtsumme. Zwischenstände könnt ihr jederzeit speichern und später weiterspielen.</p>`;
       el('m-sheet').querySelectorAll('.kn-t').forEach(inp => inp.oninput = () => {
         const p = S.players[Number(inp.dataset.pi)], i = Number(inp.dataset.i);
         S.data[p].spiele[i] = inp.value.trim() ? { t: inp.value.trim() } : null; S.dirty.add(p + '|' + i); knFoot();
@@ -2062,12 +2061,12 @@ function sessionModal(session, gameId) {
     if (!isNew) for (const r of resultsOf(session.id)) {
       if (!S.data[r.player]) { S.players.push(r.player); S.data[r.player] = { score: '', note: '', f: {}, spiele: [] }; }
       const fresh = (r.details || {}).spiele || [];
-      for (let i = 0; i < 6; i++) if (!S.dirty.has(r.player + '|' + i)) S.data[r.player].spiele[i] = fresh[i] || null;
+      for (let i = 0; i < cfg().n; i++) if (!S.dirty.has(r.player + '|' + i)) S.data[r.player].spiele[i] = fresh[i] || null;
     }
     const results = [];
     for (const p of S.players) {
       const spiele = [];
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < cfg().n; i++) {
         const c = S.data[p].spiele[i];
         if (!c) { spiele.push(null); continue; }
         if (c.f) {
@@ -2096,7 +2095,7 @@ function sessionModal(session, gameId) {
     return results;
   };
 
-  const draw = () => (tpl() === 'kniffel' ? drawKniffel() : drawFields());
+  const draw = () => (SERIES[tpl()] ? drawKniffel() : drawFields());
   const showTour = () => {
     const list = tournamentsFor(el('m-game').value, el('m-day').value || todayISO());
     el('m-tour').innerHTML = list.length
@@ -2115,7 +2114,7 @@ function sessionModal(session, gameId) {
   el('m-cancel').onclick = closeModal;
   el('m-save').onclick = async () => {
     const err = el('m-err'); err.textContent = '';
-    const g = gameOf(S.gameId), kn = tplOf(g) === 'kniffel';
+    const g = gameOf(S.gameId), kn = !!seriesOf(g);
     // Erst den neuesten Stand holen, damit Einträge vom anderen Handy nicht überschrieben werden
     if (kn) {
       el('m-save').disabled = true;
@@ -2170,7 +2169,7 @@ function sessionModal(session, gameId) {
 function gameDetailModal(g) {
   const rec = recordsOf(g);
   const list = sessionsSorted(store.state.sessions.filter(x => x.game_id === g.id));
-  const unit = tplOf(g) === 'kniffel' ? 'Spiel' : 'Partie';
+  const unit = seriesOf(g) ? 'Spiel' : 'Partie';
   const line = (label, e, extra) => `<div class="hist-row"><span class="grow">${label}</span><span class="hist-count">${e.value}</span><span class="settings-sub">${esc(playerName(e.player))} · ${fmtDay(e.day)}${extra || ''}</span></div>`;
   const duel = (label, d) => `<div class="hist-row"><span class="grow">${label}</span><span class="hist-count">${d.winner.value} : ${d.loser.value}</span><span class="settings-sub">${esc(playerName(d.winner.player))} · ${fmtDay(d.winner.day)}</span></div>`;
   openModal(`

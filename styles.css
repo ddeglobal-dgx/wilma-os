@@ -539,7 +539,7 @@ h2.section-title {
 .kn-table th .who { vertical-align: middle; }
 .kn-table td { padding: 3px 2px; text-align: center; }
 .kn-table th:first-child, .kn-table td.kn-l { width: 32%; text-align: left; font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kn-table:not(.kn-sheet) th:last-child, .kn-table:not(.kn-sheet) td:last-child { width: 68px; }
+.kn-table.has-sheet th:last-child, .kn-table.has-sheet td:last-child { width: 68px; }
 .kn-table:not(.kn-sheet) th:first-child, .kn-table:not(.kn-sheet) td.kn-l { width: 62px; }
 .modal .kn-table input, .kn-val, .kn-tog { width: 100%; height: 36px; padding: 4px; border: 1.5px solid var(--line); border-radius: 8px; font: inherit; font-size: 0.9rem; text-align: center; background: #fff; color: var(--ink); min-width: 0; }
 .kn-val { background: #fbf1e1; font-weight: 700; cursor: pointer; }
