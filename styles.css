@@ -499,3 +499,27 @@ h2.section-title {
 .hist-row.pending { background: var(--chip-soft); border-radius: 10px; padding: 8px; border-bottom: none; margin-bottom: 6px; }
 
 .toast { width: max-content; max-width: 86vw; white-space: normal; text-align: center; }
+
+/* ============ Wilma OS 3.3 — Spiele ============ */
+.spiele-start { text-align: center; }
+.quick-games { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.tournament-card, .game-card, .session-row { cursor: pointer; }
+.tournament-card.live { border-color: var(--gold); background: linear-gradient(135deg, #fbf1e1, var(--card)); }
+.tour-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.tour-emoji { font-size: 1.6rem; min-width: 34px; text-align: center; }
+.champion { font-family: 'Cormorant Garamond', serif; font-size: 1.2rem; font-weight: 600; color: #9a7b4f; margin: 4px 0 6px; }
+.game-stats { display: flex; flex-direction: column; gap: 3px; font-size: 0.86rem; }
+.session-row { padding: 8px 2px; border-bottom: 1px dashed var(--line); }
+.session-row:last-child { border-bottom: none; }
+.session-head { display: flex; gap: 10px; align-items: baseline; font-size: 0.9rem; }
+.session-scores { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0 0 44px; font-size: 0.88rem; }
+.score { display: inline-flex; align-items: center; gap: 5px; }
+.score.win { font-weight: 700; }
+.who-gast { background: #b9a48f; }
+.result-row { display: grid; grid-template-columns: 1.2fr 0.8fr 1.4fr; gap: 6px; align-items: center; margin-bottom: 6px; }
+.result-row input { width: 100%; padding: 8px; border: 1.5px solid var(--line); border-radius: 8px; font: inherit; font-size: 0.86rem; min-width: 0; }
+.r-person { display: flex; align-items: center; gap: 6px; font-size: 0.88rem; }
+.game-checks { display: flex; flex-direction: column; gap: 4px; }
+.modal-hr { border: none; border-top: 1px dashed var(--line); margin: 12px 0 4px; }
+
+

@@ -36,6 +36,14 @@ function buildDefaultState() {
     balances: [],     // [{ account_id, day, amount (Cent), created_by }]
     rewards: [],      // [{ id, title, emoji, cost, pos, active }]
     redemptions: [],  // [{ id, reward_id, title, cost, requested_by, confirmed_by, created_at, confirmed_at }]
+    games: [
+      { id: newId(), name: 'Kniffel', emoji: '🎲', higher_wins: true, pos: 0, active: true },
+      { id: newId(), name: 'Clever hoch drei', emoji: '🧮', higher_wins: true, pos: 1, active: true },
+      { id: newId(), name: 'Azul', emoji: '🟦', higher_wins: true, pos: 2, active: true },
+    ],
+    sessions: [],     // [{ id, game_id, played_on, note, created_by, created_at }]
+    results: [],      // [{ session_id, player, score, note }]
+    tournaments: [],  // [{ id, name, emoji, start_date, end_date, game_ids, created_by }]
   };
 }
 
@@ -45,7 +53,8 @@ function migrateState(state) {
   if (!state.expenses) state.expenses = [];
   if (!state.todos) state.todos = [];
   if (!state.bookings) state.bookings = [];
-  for (const k of ['accounts', 'balances', 'rewards', 'redemptions']) if (!state[k]) state[k] = [];
+  for (const k of ['accounts', 'balances', 'rewards', 'redemptions', 'sessions', 'results', 'tournaments']) if (!state[k]) state[k] = [];
+  if (!state.games || !state.games.length) state.games = buildDefaultState().games;
   if (!state.settings.ziele) state.settings.ziele = DEFAULT_GOALS;
   for (const x of [...state.tasks, ...state.routines]) { if (!x.groesse) x.groesse = 1; if (x.zu_zweit == null) x.zu_zweit = false; }
   for (const t of state.todos) if (!t.groesse) t.groesse = 3;
@@ -202,6 +211,33 @@ class LocalStore {
   }
   async updateRedemption(id, patch) { Object.assign(this.state.redemptions.find(r => r.id === id) || {}, patch); this._save(); }
   async deleteRedemption(id) { this.state.redemptions = this.state.redemptions.filter(r => r.id !== id); this._save(); }
+  async addGame(f) {
+    const row = { id: newId(), emoji: '🎲', higher_wins: true, pos: this.state.games.length, active: true, ...f };
+    this.state.games.push(row); this._save(); return row;
+  }
+  async updateGame(id, patch) { Object.assign(this.state.games.find(g => g.id === id) || {}, patch); this._save(); }
+  async addSession(session, results) {
+    const row = { id: newId(), note: '', created_at: new Date().toISOString(), ...session };
+    this.state.sessions.push(row);
+    for (const r of results) this.state.results.push({ note: '', ...r, session_id: row.id });
+    this._save(); return row;
+  }
+  async updateSession(id, patch, results) {
+    Object.assign(this.state.sessions.find(x => x.id === id) || {}, patch);
+    this.state.results = this.state.results.filter(r => r.session_id !== id);
+    for (const r of results) this.state.results.push({ note: '', ...r, session_id: id });
+    this._save();
+  }
+  async deleteSession(id) {
+    this.state.sessions = this.state.sessions.filter(x => x.id !== id);
+    this.state.results = this.state.results.filter(r => r.session_id !== id); this._save();
+  }
+  async addTournament(f) {
+    const row = { id: newId(), emoji: '🏆', end_date: null, game_ids: null, created_at: new Date().toISOString(), ...f };
+    this.state.tournaments.push(row); this._save(); return row;
+  }
+  async updateTournament(id, patch) { Object.assign(this.state.tournaments.find(t => t.id === id) || {}, patch); this._save(); }
+  async deleteTournament(id) { this.state.tournaments = this.state.tournaments.filter(t => t.id !== id); this._save(); }
   async savePushSubscription() {}
   async removePushSubscription() {}
 }
@@ -229,7 +265,7 @@ class CloudStore {
 
   async _loadAll() {
     const since = toISODate(new Date(Date.now() - 3 * 86400000));
-    const [tasks, routines, rules, checks, settings, cats, budgets, expenses, todos, bookings, accounts, balances, rewards, redemptions] = await Promise.all([
+    const [tasks, routines, rules, checks, settings, cats, budgets, expenses, todos, bookings, accounts, balances, rewards, redemptions, games, sessions, results, tournaments] = await Promise.all([
       this.sb.from('tasks').select('*').order('pos'),
       this.sb.from('routine_items').select('*').order('pos'),
       this.sb.from('rules').select('*').order('pos'),
@@ -244,8 +280,14 @@ class CloudStore {
       this.sb.from('account_balances').select('*').order('day'),
       this.sb.from('rewards').select('*').order('pos'),
       this.sb.from('reward_redemptions').select('*').order('created_at'),
+      this.sb.from('games').select('*').order('pos'),
+      this.sb.from('game_sessions').select('*').order('played_on'),
+      this.sb.from('game_results').select('*'),
+      this.sb.from('tournaments').select('*').order('start_date'),
     ]);
     for (const r of [tasks, routines, rules, checks, settings, cats, budgets, expenses, todos, bookings, accounts, balances, rewards, redemptions]) if (r.error) throw r.error;
+    // Spiele sind ein Zusatz: fehlen die Tabellen (noch), läuft der Rest der App trotzdem.
+    for (const r of [games, sessions, results, tournaments]) if (r.error) { console.warn('Spiele nicht geladen', r.error); r.data = []; }
 
     const checkMap = {};
     for (const c of checks.data) {
@@ -266,6 +308,7 @@ class CloudStore {
       budgetCats: cats.data, budgets: budgetMap, expenses: expenses.data,
       todos: todos.data, bookings: bookings.data,
       accounts: accounts.data, balances: balances.data, rewards: rewards.data, redemptions: redemptions.data,
+      games: games.data, sessions: sessions.data, results: results.data, tournaments: tournaments.data,
     };
   }
 
@@ -493,6 +536,52 @@ class CloudStore {
   async deleteRedemption(id) {
     this.state.redemptions = this.state.redemptions.filter(r => r.id !== id); this._cache();
     await this.sb.from('reward_redemptions').delete().eq('id', id);
+  }
+  async addGame(f) {
+    const row = { id: newId(), emoji: '🎲', higher_wins: true, pos: this.state.games.length, active: true, ...f };
+    this.state.games.push(row); this._cache();
+    await this.sb.from('games').insert(row); return row;
+  }
+  async updateGame(id, patch) {
+    Object.assign(this.state.games.find(g => g.id === id) || {}, patch); this._cache();
+    await this.sb.from('games').update(patch).eq('id', id);
+  }
+  async addSession(session, results) {
+    const row = { id: newId(), note: '', ...session };
+    const rows = results.map(r => ({ note: '', ...r, session_id: row.id }));
+    this.state.sessions.push(row); this.state.results.push(...rows); this._cache();
+    const a = await this.sb.from('game_sessions').insert(row);
+    if (a.error) throw a.error;
+    const b = await this.sb.from('game_results').insert(rows);
+    if (b.error) throw b.error;
+    return row;
+  }
+  async updateSession(id, patch, results) {
+    Object.assign(this.state.sessions.find(x => x.id === id) || {}, patch);
+    const rows = results.map(r => ({ note: '', ...r, session_id: id }));
+    this.state.results = this.state.results.filter(r => r.session_id !== id).concat(rows); this._cache();
+    await this.sb.from('game_sessions').update(patch).eq('id', id);
+    await this.sb.from('game_results').delete().eq('session_id', id);
+    const b = await this.sb.from('game_results').insert(rows);
+    if (b.error) throw b.error;
+  }
+  async deleteSession(id) {
+    this.state.sessions = this.state.sessions.filter(x => x.id !== id);
+    this.state.results = this.state.results.filter(r => r.session_id !== id); this._cache();
+    await this.sb.from('game_sessions').delete().eq('id', id);
+  }
+  async addTournament(f) {
+    const row = { id: newId(), emoji: '🏆', end_date: null, game_ids: null, ...f };
+    this.state.tournaments.push(row); this._cache();
+    await this.sb.from('tournaments').insert(row); return row;
+  }
+  async updateTournament(id, patch) {
+    Object.assign(this.state.tournaments.find(t => t.id === id) || {}, patch); this._cache();
+    await this.sb.from('tournaments').update(patch).eq('id', id);
+  }
+  async deleteTournament(id) {
+    this.state.tournaments = this.state.tournaments.filter(t => t.id !== id); this._cache();
+    await this.sb.from('tournaments').delete().eq('id', id);
   }
   async savePushSubscription(sub, person) {
     await this.sb.from('push_subscriptions').upsert({ endpoint: sub.endpoint, person, keys: sub.keys, ua: navigator.userAgent.slice(0, 200) });

@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.2.0';
+const APP_VERSION = '3.3.0';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -781,7 +781,7 @@ function renderRegeln() {
       <h2 class="section-title">Lauras Projektzeit</h2>
       <p class="projekt-text">${esc(store.state.settings.projektzeit || DEFAULT_PROJEKTZEIT)}</p>
     </div>
-    <p class="empty-note" style="text-align:center">Ändern könnt ihr alles unter „Anpassen" ✎</p>`;
+    <p class="empty-note" style="text-align:center">Ändern könnt ihr alles im Reiter „Ändern" ✎</p>`;
 }
 
 /* ---------- Ansicht: Anpassen ---------- */
@@ -1520,6 +1520,322 @@ function renderVerlauf() {
   return toggle + chartCard + pointsCard + rewardsHTML() + itemsCard + todosCard;
 }
 
+/* ---------- Spiele & Turniere ----------
+   Partie = ein Spiel an einem Tag mit Punkten je Spieler (Dennis, Laura oder Gast).
+   Sieger = beste Punktzahl (bei „wenig gewinnt" die niedrigste). Gleichstand an der Spitze = Unentschieden.
+   Turnier = alle Partien von start_date bis end_date (offen = läuft), optional nur bestimmte Spiele. */
+function playerName(p) { return PEOPLE[p]?.name || p; }
+function playerChip(p) {
+  return PEOPLE[p] ? `<span class="who who-${p}">${PEOPLE[p].short}</span>`
+    : `<span class="who who-gast" title="${esc(p)}">${esc(p.slice(0, 1).toUpperCase())}</span>`;
+}
+function fmtDay(iso) { return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`; }
+function gameOf(id) { return store.state.games.find(g => g.id === id); }
+function resultsOf(sid) {
+  const order = p => (p === 'dennis' ? 0 : p === 'laura' ? 1 : 2);
+  return store.state.results.filter(r => r.session_id === sid).sort((a, b) => order(a.player) - order(b.player) || a.player.localeCompare(b.player));
+}
+function outcomeOf(session) {
+  const res = resultsOf(session.id);
+  if (!res.length) return { winners: [], draw: false };
+  const g = gameOf(session.game_id);
+  const best = (g && g.higher_wins === false) ? Math.min(...res.map(r => r.score)) : Math.max(...res.map(r => r.score));
+  const winners = res.filter(r => r.score === best).map(r => r.player);
+  return { winners, draw: res.length > 1 && winners.length > 1 };
+}
+function sessionsSorted(list) {
+  return list.slice().sort((a, b) => b.played_on.localeCompare(a.played_on) || (b.created_at || '').localeCompare(a.created_at || ''));
+}
+function tournamentSessions(t) {
+  return store.state.sessions.filter(x => x.played_on >= t.start_date && (!t.end_date || x.played_on <= t.end_date)
+    && (!t.game_ids || !t.game_ids.length || t.game_ids.includes(x.game_id)));
+}
+function tournamentState(t) {
+  const today = todayISO();
+  if (t.finished || (t.end_date && t.end_date < today)) return 'beendet';
+  if (t.start_date > today) return 'geplant';
+  if (t.end_date === today) return 'letzter Tag';
+  return 'läuft';
+}
+// Tabelle: Siege, Unentschieden, Partien je Spieler — sortiert nach Siegen
+function standings(sessions) {
+  const tab = {};
+  const row = p => (tab[p] = tab[p] || { player: p, wins: 0, draws: 0, played: 0 });
+  for (const s of sessions) {
+    const res = resultsOf(s.id);
+    if (res.length < 2) continue;
+    const o = outcomeOf(s);
+    for (const r of res) {
+      const x = row(r.player); x.played++;
+      if (o.winners.includes(r.player)) { if (o.draw) x.draws++; else x.wins++; }
+    }
+  }
+  for (const p of PERSON_KEYS) row(p);
+  return Object.values(tab).sort((a, b) => b.wins - a.wins || b.draws - a.draws || a.player.localeCompare(b.player));
+}
+function standingsHTML(sessions) {
+  const st = standings(sessions);
+  const leader = st[0] && st[0].wins > 0 && (!st[1] || st[0].wins > st[1].wins) ? st[0].player : null;
+  return st.map(x => `
+    <div class="hist-row">
+      ${playerChip(x.player)}
+      <span class="grow">${esc(playerName(x.player))} ${x.player === leader ? '👑' : ''}</span>
+      <span class="hist-count">${x.wins}</span><span class="settings-sub">${x.wins === 1 ? 'Sieg' : 'Siege'}</span>
+      ${x.draws ? `<span class="settings-sub">· ${x.draws} unentsch.</span>` : ''}
+      <span class="settings-sub">· ${x.played} gespielt</span>
+    </div>`).join('');
+}
+function sessionRowHTML(s) {
+  const g = gameOf(s.game_id);
+  const o = outcomeOf(s);
+  const res = resultsOf(s.id);
+  return `
+    <div class="session-row" data-session="${s.id}" role="button" tabindex="0">
+      <div class="session-head">
+        <span class="exp-day">${fmtDay(s.played_on)}</span>
+        <span class="grow"><b>${esc(g ? g.emoji + ' ' + g.name : 'Spiel')}</b>${o.draw ? ' <span class="badge">unentschieden</span>' : ''}</span>
+      </div>
+      <div class="session-scores">
+        ${res.map(r => `<span class="score ${o.winners.includes(r.player) && !o.draw ? 'win' : ''}">${playerChip(r.player)} ${r.score}${o.winners.includes(r.player) && !o.draw && res.length > 1 ? ' 👑' : ''}${r.note ? ` <span class="settings-sub">${esc(r.note)}</span>` : ''}</span>`).join('')}
+      </div>
+      ${s.note ? `<div class="settings-sub">${esc(s.note)}</div>` : ''}
+    </div>`;
+}
+function tournamentCardHTML(t) {
+  const list = tournamentSessions(t);
+  const state = tournamentState(t);
+  const games = (t.game_ids && t.game_ids.length) ? t.game_ids.map(id => gameOf(id)).filter(Boolean).map(g => g.emoji).join(' ') : 'alle Spiele';
+  const range = `${fmtDay(t.start_date)}${t.end_date ? ' – ' + fmtDay(t.end_date) : ' – offen'}`;
+  const st = standings(list);
+  const champion = state === 'beendet' && st[0] && st[0].wins > 0 && (!st[1] || st[0].wins > st[1].wins) ? st[0].player : null;
+  return `
+    <div class="card tournament-card ${state === 'läuft' || state === 'letzter Tag' ? 'live' : ''}" data-tournament="${t.id}" role="button" tabindex="0">
+      <div class="tour-head">
+        <span class="tour-emoji">${esc(t.emoji || '🏆')}</span>
+        <div class="grow">
+          <div class="cat-name">${esc(t.name)}</div>
+          <div class="settings-sub">${range} · ${games} · ${list.length} ${list.length === 1 ? 'Partie' : 'Partien'}</div>
+        </div>
+        <span class="badge">${state}</span>
+      </div>
+      ${champion ? `<div class="champion">👑 ${esc(playerName(champion))} ist Champion!</div>` : ''}
+      ${state === 'geplant' ? '<p class="empty-note">Startet bald – ab dann zählt jede Partie.</p>' : standingsHTML(list)}
+    </div>`;
+}
+function renderSpiele() {
+  const games = store.state.games.filter(g => g.active).sort((a, b) => a.pos - b.pos);
+  const tours = store.state.tournaments.slice().sort((a, b) => b.start_date.localeCompare(a.start_date));
+  const current = tours.filter(t => tournamentState(t) !== 'beendet');
+  const past = tours.filter(t => tournamentState(t) === 'beendet');
+  const sessions = sessionsSorted(store.state.sessions);
+
+  const quick = `
+    <div class="card spiele-start">
+      <button class="btn primary" id="add-session">+ Partie eintragen</button>
+      <div class="quick-games">${games.map(g => `<button class="btn small subtle" data-quick-game="${g.id}">${esc(g.emoji)} ${esc(g.name)}</button>`).join('')}</div>
+    </div>`;
+
+  const tourHTML = current.map(tournamentCardHTML).join('') + `
+    <div class="budget-actions" style="margin-bottom:14px"><button class="btn" id="add-tournament">+ Turnier</button></div>`;
+
+  const gameCards = games.map(g => {
+    const list = store.state.sessions.filter(x => x.game_id === g.id);
+    const res = store.state.results.filter(r => list.some(x => x.id === r.session_id));
+    let record = null;
+    for (const r of res) if (!record || (g.higher_wins === false ? r.score < record.score : r.score > record.score)) record = r;
+    const recSession = record ? list.find(x => x.id === record.session_id) : null;
+    const avg = p => { const mine = res.filter(r => r.player === p); return mine.length ? Math.round(mine.reduce((a, r) => a + r.score, 0) / mine.length) : null; };
+    const st = standings(list).filter(x => PERSON_KEYS.includes(x.player));
+    return `
+      <div class="card game-card" data-game="${g.id}" role="button" tabindex="0">
+        <div class="tour-head"><span class="tour-emoji">${esc(g.emoji)}</span>
+          <div class="grow"><div class="cat-name">${esc(g.name)}</div>
+          <div class="settings-sub">${list.length} ${list.length === 1 ? 'Partie' : 'Partien'}${g.higher_wins === false ? ' · wenig Punkte gewinnen' : ''}</div></div></div>
+        ${list.length ? `
+          <div class="game-stats">
+            ${st.map(x => `<div>${playerChip(x.player)} <b>${x.wins}</b> ${x.wins === 1 ? 'Sieg' : 'Siege'} · Ø ${avg(x.player) ?? '–'}</div>`).join('')}
+            ${record ? `<div class="settings-sub">Rekord: <b>${record.score}</b> von ${esc(playerName(record.player))} am ${fmtDay(recSession.played_on)}</div>` : ''}
+          </div>` : '<p class="empty-note">Noch keine Partie.</p>'}
+      </div>`;
+  }).join('');
+
+  const recent = `
+    <div class="card">
+      <h2 class="section-title">Letzte Partien</h2>
+      ${sessions.length ? sessions.slice(0, 12).map(sessionRowHTML).join('') : '<p class="empty-note">Noch keine Partie eingetragen – auf geht\'s! 🎲</p>'}
+    </div>`;
+
+  const pastHTML = past.length ? `<h2 class="section-title" style="margin:14px 0 10px">Beendete Turniere</h2>${past.map(tournamentCardHTML).join('')}` : '';
+
+  return quick + tourHTML + recent + `<h2 class="section-title" style="margin:14px 0 10px">Unsere Spiele</h2>${gameCards}
+    <div class="budget-actions"><button class="btn" id="add-game">+ Spiel</button></div>` + pastHTML;
+}
+
+function sessionModal(session, gameId) {
+  const isNew = !session;
+  const games = store.state.games.filter(g => g.active).sort((a, b) => a.pos - b.pos);
+  if (!games.length) { gameModal(null); return; }
+  const existing = session ? resultsOf(session.id) : [];
+  const val = p => existing.find(r => r.player === p);
+  const guests = existing.filter(r => !PERSON_KEYS.includes(r.player));
+  const rowHTML = (p, isGuest, r) => `
+    <div class="result-row" data-row>
+      ${isGuest ? `<input type="text" class="r-name" placeholder="Name" value="${esc(p || '')}" maxlength="40">` : `<span class="r-person" data-person="${p}">${playerChip(p)} ${esc(playerName(p))}</span>`}
+      <input type="text" class="r-score" inputmode="numeric" placeholder="Punkte" value="${r ? r.score : ''}">
+      <input type="text" class="r-note" placeholder="Erreichtes (optional)" value="${r ? esc(r.note || '') : ''}">
+    </div>`;
+  openModal(`
+    <h3>${isNew ? 'Partie eintragen' : 'Partie bearbeiten'}</h3>
+    <label>Spiel</label>
+    <select id="m-game">${games.map(g => `<option value="${g.id}" ${(session ? session.game_id : (gameId || games[0].id)) === g.id ? 'selected' : ''}>${esc(g.emoji)} ${esc(g.name)}</option>`).join('')}</select>
+    <label>Gespielt am</label>
+    <input type="date" id="m-day" value="${session ? session.played_on : todayISO()}">
+    <label>Punkte <span class="settings-sub">(leer lassen = hat nicht mitgespielt)</span></label>
+    <div id="m-rows">
+      ${PERSON_KEYS.map(p => rowHTML(p, false, val(p))).join('')}
+      ${guests.map(r => rowHTML(r.player, true, r)).join('')}
+    </div>
+    <button class="btn small subtle" id="m-add-guest" style="margin-top:6px">+ Mitspieler</button>
+    <label>Notiz zur Partie (optional)</label>
+    <input type="text" id="m-note" value="${session ? esc(session.note || '') : ''}" placeholder="z. B. Spieleabend mit Freunden">
+    <p class="login-error" id="m-err"></p>
+    <div class="modal-actions">
+      ${isNew ? '' : '<button class="btn small danger" id="m-delete">Löschen</button>'}
+      <button class="btn small subtle" id="m-cancel">Abbrechen</button>
+      <button class="btn small primary" id="m-save">Speichern ♡</button>
+    </div>`);
+  document.getElementById('m-add-guest').onclick = () => {
+    document.getElementById('m-rows').insertAdjacentHTML('beforeend', rowHTML('', true, null));
+    const names = document.querySelectorAll('#m-rows .r-name'); names[names.length - 1].focus();
+  };
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-save').onclick = async () => {
+    const err = document.getElementById('m-err');
+    const results = [];
+    for (const row of document.querySelectorAll('#m-rows [data-row]')) {
+      const person = row.querySelector('.r-person')?.dataset.person;
+      const name = person || row.querySelector('.r-name').value.trim();
+      const raw = row.querySelector('.r-score').value.trim().replace(/\s/g, '').replace('−', '-');
+      if (!raw) continue;
+      if (!name) { err.textContent = 'Bitte einen Namen für den Mitspieler eintragen.'; return; }
+      if (!/^-?\d+$/.test(raw)) { err.textContent = `„${raw}" ist keine ganze Zahl.`; return; }
+      if (results.some(r => r.player.toLowerCase() === name.toLowerCase())) { err.textContent = `${name} steht doppelt drin.`; return; }
+      results.push({ player: name, score: Number(raw), note: row.querySelector('.r-note').value.trim() });
+    }
+    if (!results.length) { err.textContent = 'Mindestens eine Punktzahl eintragen.'; return; }
+    const fields = { game_id: document.getElementById('m-game').value, played_on: document.getElementById('m-day').value || todayISO(), note: document.getElementById('m-note').value.trim() };
+    try {
+      let s;
+      if (isNew) s = await store.addSession({ ...fields, created_by: me }, results);
+      else { await store.updateSession(session.id, fields, results); s = { ...session, ...fields }; }
+      closeModal(); render();
+      const g = gameOf(fields.game_id);
+      const o = outcomeOf(s);
+      const scores = results.map(r => r.score).join(' : ');
+      if (isNew && results.length > 1) {
+        const msg = o.draw ? `Unentschieden bei ${g.name} (${scores})` : `${o.winners.map(playerName).join(' & ')} gewinnt ${g.name} (${scores})`;
+        if (o.winners.includes(me) && !o.draw) rainHearts(30);
+        showToast(msg + ' ♡');
+        notify(`${g.emoji} ${g.name}`, msg + ' – eingetragen von ' + nameOf(me) + '.');
+      } else showToast('Gespeichert ♡');
+    } catch (e) { console.warn(e); err.textContent = 'Speichern hat nicht geklappt: ' + (e.message || e); }
+  };
+  if (!isNew) document.getElementById('m-delete').onclick = async () => {
+    if (!confirm('Diese Partie löschen?')) return;
+    await store.deleteSession(session.id); closeModal(); render();
+  };
+}
+
+function tournamentModal(t) {
+  const isNew = !t;
+  const games = store.state.games.filter(g => g.active).sort((a, b) => a.pos - b.pos);
+  const sel = t && t.game_ids && t.game_ids.length ? t.game_ids : games.map(g => g.id);
+  const list = t ? sessionsSorted(tournamentSessions(t)) : [];
+  openModal(`
+    <h3>${isNew ? 'Neues Turnier' : esc(t.emoji + ' ' + t.name)}</h3>
+    ${t ? `${standingsHTML(list)}${list.length ? `<div class="hist-group-title" style="margin-top:10px">Partien</div>${list.map(sessionRowHTML).join('')}` : ''}<hr class="modal-hr">` : ''}
+    <label>Name</label>
+    <input type="text" id="m-name" value="${t ? esc(t.name) : ''}" placeholder="z. B. Silvester-Meisterschaft">
+    <label>Symbol (Emoji)</label>
+    <input type="text" id="m-emoji" value="${t ? esc(t.emoji || '') : ''}" placeholder="🏆" maxlength="4">
+    <label>Zählt ab</label>
+    <input type="date" id="m-start" value="${t ? t.start_date : todayISO()}">
+    <label>Bis (leer = läuft, bis ihr es beendet)</label>
+    <input type="date" id="m-end" value="${t && t.end_date ? t.end_date : ''}">
+    <label>Welche Spiele zählen?</label>
+    <div class="game-checks">${games.map(g => `<label class="check-line"><input type="checkbox" class="m-g" value="${g.id}" ${sel.includes(g.id) ? 'checked' : ''}> ${esc(g.emoji)} ${esc(g.name)}</label>`).join('')}</div>
+    <div class="modal-actions">
+      ${isNew ? '' : '<button class="btn small danger" id="m-delete">Löschen</button>'}
+      ${!isNew && !t.finished ? '<button class="btn small" id="m-finish">Jetzt beenden</button>' : ''}
+      <button class="btn small subtle" id="m-cancel">${isNew ? 'Abbrechen' : 'Schließen'}</button>
+      <button class="btn small primary" id="m-save">Speichern ♡</button>
+    </div>`);
+  const collect = () => {
+    const ids = [...document.querySelectorAll('.m-g:checked')].map(c => c.value);
+    return {
+      name: document.getElementById('m-name').value.trim(),
+      emoji: document.getElementById('m-emoji').value.trim() || '🏆',
+      start_date: document.getElementById('m-start').value || todayISO(),
+      end_date: document.getElementById('m-end').value || null,
+      game_ids: ids.length === games.length ? null : ids,
+    };
+  };
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-save').onclick = async () => {
+    const f = collect();
+    if (!f.name) { document.getElementById('m-name').focus(); return; }
+    if (f.game_ids && !f.game_ids.length) { showToast('Mindestens ein Spiel auswählen'); return; }
+    if (f.end_date && f.end_date < f.start_date) { showToast('Das Ende liegt vor dem Start'); return; }
+    if (isNew) {
+      await store.addTournament({ ...f, created_by: me });
+      notify(`${f.emoji} ${f.name}`, `${nameOf(me)} hat ein Turnier gestartet – ab ${fmtDay(f.start_date)} zählt jede Partie!`);
+    } else await store.updateTournament(t.id, f);
+    closeModal(); render(); showToast(isNew ? `${f.name} läuft ♡` : 'Gespeichert ♡');
+  };
+  if (!isNew && !t.finished) document.getElementById('m-finish').onclick = async () => {
+    const end = t.end_date && t.end_date < todayISO() ? t.end_date : todayISO();
+    await store.updateTournament(t.id, { end_date: end, finished: true });
+    const st = standings(tournamentSessions({ ...t, end_date: end }));
+    const champ = st[0] && st[0].wins > 0 && (!st[1] || st[0].wins > st[1].wins) ? playerName(st[0].player) : null;
+    closeModal(); render(); rainHearts(50);
+    showToast(champ ? `👑 ${champ} gewinnt ${t.name}!` : `${t.name} beendet – unentschieden!`);
+    notify(`${t.emoji} ${t.name} beendet`, champ ? `👑 ${champ} ist Champion!` : 'Unentschieden – Revanche?');
+  };
+  if (!isNew) document.getElementById('m-delete').onclick = async () => {
+    if (!confirm(`Turnier „${t.name}" löschen? Die Partien bleiben erhalten.`)) return;
+    await store.deleteTournament(t.id); closeModal(); render();
+  };
+}
+
+function gameModal(g) {
+  const isNew = !g;
+  openModal(`
+    <h3>${isNew ? 'Neues Spiel' : 'Spiel bearbeiten'}</h3>
+    <label>Name</label>
+    <input type="text" id="m-name" value="${g ? esc(g.name) : ''}" placeholder="z. B. Qwixx">
+    <label>Symbol (Emoji)</label>
+    <input type="text" id="m-emoji" value="${g ? esc(g.emoji || '') : ''}" placeholder="🎲" maxlength="4">
+    <label>Wer gewinnt?</label>
+    <select id="m-hw"><option value="1" ${!g || g.higher_wins !== false ? 'selected' : ''}>Die meisten Punkte</option><option value="0" ${g && g.higher_wins === false ? 'selected' : ''}>Die wenigsten Punkte</option></select>
+    <div class="modal-actions">
+      ${isNew ? '' : '<button class="btn small danger" id="m-delete">Ausblenden</button>'}
+      <button class="btn small subtle" id="m-cancel">Abbrechen</button>
+      <button class="btn small primary" id="m-save">Speichern ♡</button>
+    </div>`);
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-save').onclick = async () => {
+    const name = document.getElementById('m-name').value.trim();
+    if (!name) return;
+    const f = { name, emoji: document.getElementById('m-emoji').value.trim() || '🎲', higher_wins: document.getElementById('m-hw').value === '1' };
+    if (isNew) await store.addGame(f); else await store.updateGame(g.id, f);
+    closeModal(); render();
+  };
+  if (!isNew) document.getElementById('m-delete').onclick = async () => {
+    if (!confirm(`„${g.name}" ausblenden? Bisherige Partien bleiben gespeichert.`)) return;
+    await store.updateGame(g.id, { active: false }); closeModal(); render();
+  };
+}
+
 /* ---------- Modals ---------- */
 function openModal(html) {
   const wrap = document.getElementById('modal-wrap');
@@ -1741,6 +2057,7 @@ function render() {
   else if (currentTab === 'todos') view.innerHTML = renderTodos();
   else if (currentTab === 'budget') view.innerHTML = renderBudget();
   else if (currentTab === 'verlauf') view.innerHTML = renderVerlauf();
+  else if (currentTab === 'spiele') view.innerHTML = renderSpiele();
   else if (currentTab === 'regeln') view.innerHTML = renderRegeln();
   else view.innerHTML = renderEinstellungen();
 
@@ -1750,6 +2067,7 @@ function render() {
     currentTab === 'todos' ? 'Einmal erledigen, für immer abgehakt' :
     currentTab === 'budget' ? 'Unser Geld im Blick' :
     currentTab === 'verlauf' ? 'Unser Weg, sichtbar gemacht' :
+    currentTab === 'spiele' ? 'Wer hat heute die Nase vorn?' :
     currentTab === 'regeln' ? 'Hausregeln & persönliche Regeln' :
     currentTab === 'einstellungen' ? 'Alles nach eurem Geschmack' :
     'Unser Tag · ' + now.toLocaleDateString('de-DE', { day: 'numeric', month: 'long' });
@@ -1793,6 +2111,18 @@ function render() {
   view.querySelectorAll('[data-redeem-confirm]').forEach(b => b.onclick = () => confirmRedemption(store.state.redemptions.find(r => r.id === b.dataset.redeemConfirm)));
   view.querySelectorAll('[data-redeem-cancel]').forEach(b => b.onclick = async () => { await store.deleteRedemption(b.dataset.redeemCancel); render(); });
   fillPushStatus();
+
+  // Spiele-Events
+  const addSess = document.getElementById('add-session');
+  if (addSess) addSess.onclick = () => sessionModal(null);
+  view.querySelectorAll('[data-quick-game]').forEach(b => b.onclick = () => sessionModal(null, b.dataset.quickGame));
+  view.querySelectorAll('[data-session]').forEach(el => el.onclick = () => sessionModal(store.state.sessions.find(x => x.id === el.dataset.session)));
+  const addTour = document.getElementById('add-tournament');
+  if (addTour) addTour.onclick = () => tournamentModal(null);
+  view.querySelectorAll('[data-tournament]').forEach(el => el.onclick = () => tournamentModal(store.state.tournaments.find(t => t.id === el.dataset.tournament)));
+  const addGame = document.getElementById('add-game');
+  if (addGame) addGame.onclick = () => gameModal(null);
+  view.querySelectorAll('[data-game]').forEach(el => el.onclick = () => gameModal(store.state.games.find(g => g.id === el.dataset.game)));
   view.querySelectorAll('[data-be]').forEach(b => b.onclick = () => {
     me = b.dataset.be;
     try { localStorage.setItem('wilma-me', me); } catch (e) {}
