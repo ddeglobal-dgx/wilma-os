@@ -1,6 +1,6 @@
 /* ============ Wilma OS — App-Logik (früher „Betriebssystem Laura" / Wilma App) ============ */
 
-const APP_VERSION = '3.4.1';
+const APP_VERSION = '3.4.2';
 
 let store = null;
 let me = null;            // wer dieses Gerät benutzt: 'dennis' | 'laura'
@@ -1612,6 +1612,41 @@ function kniffelOutcome(list) {
   }
   return { ...base, winners: [], draw: false, open: true };
 }
+// Ausblick für eine laufende Kniffel-Partie zu zweit: Punktedifferenz und was jeder noch braucht.
+// Gerechnet wird nur mit Spielen, die für beide fertig eingetragen sind.
+function kniffelOutlook(list) {
+  if (list.length !== 2) return [];
+  const o = kniffelOutcome(list);
+  if (!o.played) return [];
+  const cols = r => [0, 1, 2, 3, 4, 5].map(i => knCol(((r.details || {}).spiele || [])[i]));
+  const C = list.map(cols), sum = [0, 0];
+  for (let i = 0; i < 6; i++) if (C[0][i].complete && C[1][i].complete) { sum[0] += C[0][i].total; sum[1] += C[1][i].total; }
+  const P = list.map((r, k) => ({ p: r.player, name: esc(playerName(r.player)), w: o.wins[r.player], L: sum[k] - sum[1 - k] }));
+  const lines = [];
+  const lead = P.find(x => x.L > 0);
+  lines.push(lead ? `Punkte: <b>${lead.name} liegt ${lead.L} vorn</b> (${sum[0]} : ${sum[1]}).` : `Punkte: <b>Gleichstand</b> (${sum[0]} : ${sum[1]}).`);
+  if (!o.open) return lines;
+  const rest = 6 - o.played, next = o.played + 1;
+  if (rest === 1) {
+    for (const [x, y] of [[P[0], P[1]], [P[1], P[0]]]) {
+      let t;
+      if (x.L > 0) t = y.w + 1 >= 4 ? `darf das ${next}. Spiel nicht verlieren.`
+        : x.L === 1 ? `darf das ${next}. Spiel nicht verlieren – Gleichstand im Spiel reicht.`
+        : `gewinnt die Partie auch bei einer Niederlage im ${next}. Spiel, solange sie höchstens <b>${x.L - 1}</b> Punkte beträgt.`;
+      else if (x.w + 1 >= 4 || x.L === 0) t = `gewinnt die Partie mit einem Sieg im ${next}. Spiel.`;
+      else t = `muss das ${next}. Spiel mit mehr als <b>${-x.L}</b> Punkten Vorsprung gewinnen (genau ${-x.L} = unentschieden).`;
+      lines.push(`${playerChip(x.p)} ${x.name} ${t}`);
+    }
+    return lines;
+  }
+  for (const [x, y] of [[P[0], P[1]], [P[1], P[0]]]) {
+    const need = 4 - x.w;
+    lines.push(need <= rest
+      ? `${playerChip(x.p)} ${x.name} ${need === 1 ? 'fehlt' : 'fehlen'} noch <b>${need}</b> ${need === 1 ? 'Sieg' : 'Siege'} aus ${rest} Spielen zum Partiesieg.`
+      : `${playerChip(x.p)} ${x.name} schafft keine 4 Siege mehr und gewinnt nur noch über die höhere Gesamtsumme, falls ${y.name} unter 4 Siegen bleibt.`);
+  }
+  return lines;
+}
 function outcomeOf(session) {
   const res = resultsOf(session.id);
   if (!res.length) return { winners: [], draw: false };
@@ -1764,6 +1799,7 @@ function sessionRowHTML(s) {
       </div>
       <div class="session-scores">${scores}</div>
       ${cols ? `<div class="kn-lines">${cols}</div>` : ''}
+      ${o.kniffel && o.open ? `<div class="kn-lines kn-outlook">${kniffelOutlook(res).map(x => `<div class="kn-look">${x}</div>`).join('')}</div>` : ''}
       ${s.note ? `<div class="settings-sub">${esc(s.note)}</div>` : ''}
     </div>`;
 }
@@ -1945,7 +1981,8 @@ function sessionModal(session, gameId) {
     else if (list.length > 1 && !o.open) status = o.draw ? 'Unentschieden – gleiche Gesamtsumme nach 6 Spielen.' : `👑 ${o.winners.map(playerName).join(' & ')} gewinnt die Partie ${o.by === 'siege' ? 'mit 4 gewonnenen Spielen' : 'über die höhere Gesamtsumme'}.`;
     else if (o.played) status = `Partie läuft: ${o.played} von 6 Spielen gewertet.`;
     const foot = el('kn-foot');
-    if (foot) foot.innerHTML = `<div class="session-scores" style="margin-left:0">${line}</div><div class="kn-status">${status}</div>`;
+    const look = kniffelOutlook(list);
+    if (foot) foot.innerHTML = `<div class="session-scores" style="margin-left:0">${line}</div><div class="kn-status">${status}${look.map(x => `<div class="kn-look">${x}</div>`).join('')}</div>`;
   };
   const drawKniffel = () => {
     if (S.view == null) {

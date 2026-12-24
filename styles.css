@@ -562,3 +562,8 @@ h2.section-title {
 .rec-table td { padding: 5px 4px; text-align: right; border-top: 1px dashed var(--line); }
 .rec-table td:first-child { text-align: left; white-space: nowrap; }
 .rec-sessions { max-height: 46vh; overflow-y: auto; }
+
+/* v3.4.2 Ausblick Kniffel-Partie */
+.kn-look { margin-top: 5px; font-size: 0.84rem; line-height: 1.35; }
+.kn-look .who { transform: scale(0.8); vertical-align: middle; }
+.kn-outlook { font-size: 0.82rem; color: var(--ink-soft); }
